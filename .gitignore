@@ -1,0 +1,15 @@
+# Python virtual environment
+.venv/
+
+# Ignore all local data files
+/data/
+
+# Python cache files
+__pycache__/
+*.py[cod]
+
+# IDE files
+.idea/
+
+# macOS
+.DS_Store
