@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from src.db import storage, validation
+from src.domain import phases
 from src.parsers import cal, isracard
 
 # ---------------------------------------------------------------------
@@ -20,14 +21,6 @@ PROVIDER_PARSERS = {
     "cal": (0, cal.parse),
     "isracard": (1, isracard.parse),
 }
-
-# Temporary defaults for canonical fields with no data source yet
-# (project/phase classification, credit-card enum). Applied explicitly
-# here rather than inside the provider-specific parsers.
-PROJECT_ID_DEFAULT = 0
-PHASE_ID_DEFAULT = 0
-PHASE_CONFIDENCE_DEFAULT = 0.0
-
 
 # ---------------------------------------------------------------------
 # Helpers
@@ -101,9 +94,10 @@ def parse_and_validate_file(file: Path) -> storage.ParsedFileResult:
         )
 
     for row in rows:
-        row["project_id"] = PROJECT_ID_DEFAULT
-        row["phase_id"] = PHASE_ID_DEFAULT
-        row["phase_confidence"] = PHASE_CONFIDENCE_DEFAULT
+        project_id, phase_id, phase_confidence = phases.assign_phase(provider_id, statement_period, row)
+        row["project_id"] = project_id
+        row["phase_id"] = phase_id
+        row["phase_confidence"] = phase_confidence
         row["credit_card_enum"] = provider_id
 
     return storage.ParsedFileResult(
