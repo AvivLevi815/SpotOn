@@ -79,6 +79,7 @@ def make_cal_workbook(tmp_path):
         ])
 
         path = tmp_path / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
         wb.save(path)
         return path
 
@@ -126,6 +127,7 @@ def make_isracard_workbook(tmp_path):
         ])
 
         path = tmp_path / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
         wb.save(path)
         return path
 

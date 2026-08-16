@@ -10,14 +10,18 @@ TRANSACTION_COLUMNS = [
     "charged_currency",
     "business_name",
     "is_cash",
-    "import_file_id",
+    "import_id",
     "credit_card_enum",
     "source_row_number",
 ]
 
-IMPORT_FILE_COLUMNS = [
-    "import_file_id",
+IMPORT_COLUMNS = [
+    "import_id",
     "provider_id",
-    "file_path",
-    "ingested_at",
+    "statement_period",
+    "raw_file",
+    "imported_at",
+    "status",
+    "error_message",
+    "superseded_by",
 ]

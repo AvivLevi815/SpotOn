@@ -4,9 +4,8 @@
 # Ignore all local data files
 /data/
 
-# Generated datasets and db archives (local only, never committed)
+# Generated datasets (local only, never committed)
 /db/
-/archive/
 
 # Python cache files
 __pycache__/
