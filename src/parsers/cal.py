@@ -1,0 +1,73 @@
+from datetime import datetime
+from pathlib import Path
+
+from openpyxl import load_workbook
+
+from src.parsers.currency import currency_from_number_format
+
+
+def parse(file_path: Path) -> list[dict]:
+    workbook = load_workbook(file_path, data_only=True)
+    sheet = workbook[workbook.sheetnames[0]]
+
+    rows = list(sheet.iter_rows())
+
+    records = []
+    i = 0
+    while i < len(rows):
+        if _is_header_row(rows[i]):
+            i += 1
+            while i < len(rows) and _is_data_row(rows[i]):
+                records.append(_parse_data_row(rows[i]))
+                i += 1
+        else:
+            i += 1
+
+    return records
+
+
+def _cell_text(cell) -> str:
+    return "" if cell.value is None else str(cell.value)
+
+
+def _is_header_row(row) -> bool:
+    return (
+        len(row) >= 2
+        and "תאריך" in _cell_text(row[0])
+        and "בית עסק" in _cell_text(row[1])
+    )
+
+
+def _is_data_row(row) -> bool:
+    # A row belongs to a table only if it has a real transaction date;
+    # blank separators, section titles/totals, and the trailing legal
+    # disclaimer all fail this check and end the table.
+    return len(row) > 0 and isinstance(row[0].value, datetime)
+
+
+def _parse_data_row(row) -> dict:
+    date_cell, business_cell, original_cell, charged_cell = row[0], row[1], row[2], row[3]
+
+    original_amount = float(original_cell.value)
+    original_currency = currency_from_number_format(original_cell.number_format)
+
+    if charged_cell.value is None:
+        # Bank/membership fee rows have no charged-amount cell to read a
+        # currency format from; falling back to the original currency is
+        # the most defensible choice with no other signal available.
+        charged_amount = 0.0
+        charged_currency = original_currency
+    else:
+        charged_amount = float(charged_cell.value)
+        charged_currency = currency_from_number_format(charged_cell.number_format)
+
+    return {
+        "date": date_cell.value,
+        "business_name": _cell_text(business_cell).strip(),
+        "original_amount": original_amount,
+        "original_currency": original_currency,
+        "charged_amount": charged_amount,
+        "charged_currency": charged_currency,
+        "is_cash": False,
+        "source_row_number": date_cell.row,
+    }

@@ -1,0 +1,119 @@
+Decision Log — 2026-08-04
+
+Canonical Transaction Model
+
+Decision: Use charged_amount and charged_currency instead of converted_amount and converted_currency
+
+Reason:
+Credit card providers do not necessarily convert transactions directly into the user’s home currency. A transaction may have an original merchant currency and a separate credit card billing currency.
+
+Example:
+
+* 69.18 EUR purchase
+* 82.65 USD charged by credit card company
+
+Final fields:
+
+* original_amount
+* original_currency
+* charged_amount
+* charged_currency
+
+⸻
+
+CAL Currency Detection
+
+Decision: Infer currency from Excel cell formatting
+
+Reason:
+CAL Excel files store currency information in the Excel number format, not in the raw numeric value.
+
+Example:
+
+* Cell value: 9095
+* Number format: [$THB]
+
+Therefore:
+
+* value alone is insufficient
+* parser must use openpyxl to inspect formatting
+
+⸻
+
+CAL Section Headers
+
+Decision: Do not infer currency from section titles
+
+Reason:
+The CAL section “עסקאות שחויבו בדולר” describes the billing currency context, not necessarily the original transaction currency.
+
+Example:
+A transaction may be:
+
+* original: THB
+* charged: USD
+
+The parser must rely on cell-level currency metadata.
+
+⸻
+
+Transaction Type
+
+Decision: Ignore transaction_type for now
+
+Reason:
+The information exists in provider files, but it is not required for the current financial analysis goals.
+
+Can be added later without changing the canonical model.
+
+⸻
+
+Refund Handling
+
+Decision: Keep refunds as negative transactions
+
+Reason:
+Removing refunds automatically would modify user financial history.
+
+The user can decide later whether refunds should be excluded in analysis.
+
+⸻
+
+ID Management
+
+Decision: Parsers do not generate IDs
+
+Reason:
+IDs belong to the storage layer.
+
+Parsers should transform external data into canonical records only.
+
+⸻
+
+Traceability
+
+Decision: Add source_row_number to transactions
+
+Reason:
+When a parsing issue occurs, we need a direct path back to the original provider file row.
+
+⸻
+
+Data Storage
+
+Decision: Keep raw data and generated datasets separate
+
+Reason:
+Raw financial files are input artifacts and should not be committed to Git.
+
+Repository contains:
+
+* code
+* schemas
+* parsers
+* pipelines
+
+Local machine contains:
+
+* raw financial files
+* generated datasets
