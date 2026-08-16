@@ -1,8 +1,6 @@
-from datetime import datetime
 from pathlib import Path
-import shutil
 
-from src.db import storage
+from src.db import storage, validation
 from src.parsers import cal, isracard
 
 # ---------------------------------------------------------------------
@@ -13,7 +11,6 @@ ROOT = Path(__file__).resolve().parents[2]
 
 RAW_DIR = ROOT / "data" / "raw"
 DB_DIR = ROOT / "db"
-ARCHIVE_DIR = ROOT / "archive"
 
 # ---------------------------------------------------------------------
 # Provider registry: provider name -> (provider_id, parse_fn)
@@ -36,36 +33,11 @@ PHASE_CONFIDENCE_DEFAULT = 0.0
 # Helpers
 # ---------------------------------------------------------------------
 
-def ensure_directories() -> None:
-    RAW_DIR.mkdir(parents=True, exist_ok=True)
-    ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+def ensure_directories(raw_dir: Path = RAW_DIR) -> None:
+    raw_dir.mkdir(parents=True, exist_ok=True)
 
 
-def archive_existing_db() -> None:
-    """
-    Moves the current db folder into archive/db_YYYY-MM-DD_NNN.
-    """
-
-    if not DB_DIR.exists():
-        return
-
-    today = datetime.now().strftime("%Y-%m-%d")
-
-    serial = 1
-    while True:
-        candidate = ARCHIVE_DIR / f"db_{today}_{serial:03d}"
-        if not candidate.exists():
-            break
-        serial += 1
-
-    shutil.move(str(DB_DIR), str(candidate))
-
-
-def create_empty_db() -> None:
-    DB_DIR.mkdir(parents=True, exist_ok=True)
-
-
-def discover_raw_files() -> list[Path]:
+def discover_raw_files(raw_dir: Path = RAW_DIR) -> list[Path]:
     supported_suffixes = {
         ".csv",
         ".xlsx",
@@ -75,7 +47,7 @@ def discover_raw_files() -> list[Path]:
 
     files = []
 
-    for file in RAW_DIR.rglob("*"):
+    for file in raw_dir.rglob("*"):
         if file.is_file() and file.suffix.lower() in supported_suffixes:
             files.append(file)
 
@@ -94,13 +66,39 @@ def detect_provider(file: Path) -> str:
     raise ValueError(f"Unknown provider for file: {file}")
 
 
-def parse_file(file: Path) -> tuple[int, list[dict]]:
+def derive_statement_period(file: Path) -> str:
+    """
+    Statement identity comes from the raw file's path
+    (data/raw/<provider>/<year>/<month>.xlsx), never from dates found
+    inside the file: CAL's own multi-currency tables mix dates across
+    month boundaries, so in-file dates aren't a reliable statement key.
+    """
+
+    year = file.parent.name
+    month = file.stem
+
+    if not (year.isdigit() and month.isdigit()):
+        raise ValueError(f"Cannot derive statement period from path: {file}")
+
+    return f"{year}-{int(month):02d}"
+
+
+def parse_and_validate_file(file: Path) -> storage.ParsedFileResult:
     provider = detect_provider(file)
     provider_id, parse_fn = PROVIDER_PARSERS[provider]
+    statement_period = derive_statement_period(file)
 
-    print(f"Parsing [{provider}] {file.relative_to(ROOT)}")
-
-    rows = parse_fn(file)
+    try:
+        rows = parse_fn(file)
+        validation.validate_parsed_rows(rows)
+    except Exception as exc:
+        return storage.ParsedFileResult(
+            file=file,
+            provider_id=provider_id,
+            statement_period=statement_period,
+            rows=None,
+            error=str(exc),
+        )
 
     for row in rows:
         row["project_id"] = PROJECT_ID_DEFAULT
@@ -108,41 +106,57 @@ def parse_file(file: Path) -> tuple[int, list[dict]]:
         row["phase_confidence"] = PHASE_CONFIDENCE_DEFAULT
         row["credit_card_enum"] = provider_id
 
-    return provider_id, rows
+    return storage.ParsedFileResult(
+        file=file,
+        provider_id=provider_id,
+        statement_period=statement_period,
+        rows=rows,
+        error=None,
+    )
 
 
 # ---------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------
 
-def main():
+def ingest(
+    files: list[Path] | None = None,
+    db_dir: Path = DB_DIR,
+    raw_dir: Path = RAW_DIR,
+) -> list[storage.ParsedFileResult]:
+    ensure_directories(raw_dir)
 
-    ensure_directories()
+    if files is None:
+        print("Discovering raw files...")
 
-    print("Discovering raw files...")
+        files = discover_raw_files(raw_dir)
 
-    files = discover_raw_files()
+        print(f"Found {len(files)} files.")
 
-    print(f"Found {len(files)} files.")
+        if len(files) == 0:
+            raise RuntimeError(f"No input files found under {raw_dir}")
 
-    if len(files) == 0:
-        raise RuntimeError(f"No input files found under {RAW_DIR}")
+    results = [parse_and_validate_file(file) for file in files]
 
-    archive_existing_db()
+    for result in results:
+        status = "failed" if result.error else "valid"
+        print(f"[{status}] {result.file.relative_to(raw_dir)}")
 
-    create_empty_db()
+    existing_transactions_df, existing_imports_df = storage.load(db_dir)
 
-    parsed_by_file = {file: parse_file(file) for file in files}
+    transactions_df, imports_df = storage.merge(
+        results, existing_transactions_df, existing_imports_df, raw_dir
+    )
 
-    print("Building canonical dataset...")
-
-    transactions_df, import_files_df = storage.build_dataset(parsed_by_file, RAW_DIR)
-
-    print("Saving canonical dataset...")
-
-    storage.save(transactions_df, import_files_df, DB_DIR)
+    storage.save(transactions_df, imports_df, db_dir)
 
     print("Ingestion complete.")
+
+    return results
+
+
+def main():
+    ingest()
 
 
 if __name__ == "__main__":
