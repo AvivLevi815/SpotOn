@@ -2,15 +2,34 @@ from datetime import datetime
 from pathlib import Path
 import shutil
 
+from src.db import storage
+from src.parsers import cal, isracard
+
 # ---------------------------------------------------------------------
 # Project paths
 # ---------------------------------------------------------------------
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 RAW_DIR = ROOT / "data" / "raw"
 DB_DIR = ROOT / "db"
 ARCHIVE_DIR = ROOT / "archive"
+
+# ---------------------------------------------------------------------
+# Provider registry: provider name -> (provider_id, parse_fn)
+# ---------------------------------------------------------------------
+
+PROVIDER_PARSERS = {
+    "cal": (0, cal.parse),
+    "isracard": (1, isracard.parse),
+}
+
+# Temporary defaults for canonical fields with no data source yet
+# (project/phase classification, credit-card enum). Applied explicitly
+# here rather than inside the provider-specific parsers.
+PROJECT_ID_DEFAULT = 0
+PHASE_ID_DEFAULT = 0
+PHASE_CONFIDENCE_DEFAULT = 0.0
 
 
 # ---------------------------------------------------------------------
@@ -64,12 +83,6 @@ def discover_raw_files() -> list[Path]:
 
 
 def detect_provider(file: Path) -> str:
-    """
-    Temporary implementation.
-
-    Later this should be replaced by a provider registry.
-    """
-
     parts = [p.lower() for p in file.parts]
 
     if "cal" in parts:
@@ -81,31 +94,21 @@ def detect_provider(file: Path) -> str:
     raise ValueError(f"Unknown provider for file: {file}")
 
 
-def parse_file(file: Path):
-    """
-    Placeholder.
-
-    Eventually:
-        parser = get_parser(provider)
-        return parser.parse(file)
-    """
-
+def parse_file(file: Path) -> tuple[int, list[dict]]:
     provider = detect_provider(file)
+    provider_id, parse_fn = PROVIDER_PARSERS[provider]
 
     print(f"Parsing [{provider}] {file.relative_to(ROOT)}")
 
-    return None
+    rows = parse_fn(file)
 
+    for row in rows:
+        row["project_id"] = PROJECT_ID_DEFAULT
+        row["phase_id"] = PHASE_ID_DEFAULT
+        row["phase_confidence"] = PHASE_CONFIDENCE_DEFAULT
+        row["credit_card_enum"] = provider_id
 
-def save_dataset():
-    """
-    Placeholder.
-
-    Eventually:
-        dataset.save(DB_DIR)
-    """
-
-    print("Saving canonical dataset...")
+    return provider_id, rows
 
 
 # ---------------------------------------------------------------------
@@ -129,15 +132,15 @@ def main():
 
     create_empty_db()
 
-    # dataset = CanonicalDataset()
+    parsed_by_file = {file: parse_file(file) for file in files}
 
-    for file in files:
+    print("Building canonical dataset...")
 
-        parsed = parse_file(file)
+    transactions_df, import_files_df = storage.build_dataset(parsed_by_file, RAW_DIR)
 
-        # dataset.merge(parsed)
+    print("Saving canonical dataset...")
 
-    save_dataset()
+    storage.save(transactions_df, import_files_df, DB_DIR)
 
     print("Ingestion complete.")
 
