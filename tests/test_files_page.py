@@ -56,9 +56,10 @@ def test_files_page_runs_and_shows_provider_sections(seeded_env):
     at.run()
 
     assert not at.exception
-    subheader_values = [h.value for h in at.subheader]
-    assert "CAL" in subheader_values
-    assert "Isracard" in subheader_values
+    caption_values = [c.value for c in at.caption]
+    assert "(CAL)" in caption_values
+    assert "(Isracard)" in caption_values
+    assert len(at.get("image")) >= 2  # one provider logo per section, at minimum
 
 
 def test_files_page_shows_a_card_per_active_file(seeded_env):

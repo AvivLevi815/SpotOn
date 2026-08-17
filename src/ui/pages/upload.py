@@ -20,6 +20,10 @@ RAW_DIR = Path(os.environ.get("SPOTON_RAW_DIR", str(ingestAll.RAW_DIR)))
 ARCHIVE_DIR = Path(os.environ.get("SPOTON_ARCHIVE_DIR", str(ingestAll.ARCHIVE_DIR)))
 
 PROVIDER_LABELS = {"cal": "CAL", "isracard": "Isracard"}
+PROVIDER_ID_LABELS = {
+    provider_id: PROVIDER_LABELS[name]
+    for name, (provider_id, _) in ingestAll.PROVIDER_PARSERS.items()
+}
 
 # Official CAL/Isracard logos, sourced from Wikimedia Commons.
 ASSETS_DIR = Path(__file__).resolve().parents[1] / "assets"
@@ -75,7 +79,8 @@ def main():
                 "Provider", options=list(PROVIDER_LABELS.keys()), format_func=lambda p: PROVIDER_LABELS[p],
             )
         with col_logo:
-            st.image(str(PROVIDER_LOGOS[provider]), width=90)
+            st.image(str(PROVIDER_LOGOS[provider]), width=60)
+            st.caption(f"({PROVIDER_LABELS[provider]})")
 
         month_date = st.date_input("Statement month (pick any day in the target month)", value=dt.date.today())
         uploaded_file = st.file_uploader("Statement file", type=["xlsx", "xls"])
@@ -93,7 +98,10 @@ def main():
         for _, row in existing.iterrows():
             with st.container(border=True):
                 cols = st.columns([1, 3, 3, 1], vertical_alignment="center")
-                cols[0].image(str(PROVIDER_ID_LOGOS[int(row["provider_id"])]), width=60)
+                provider_id = int(row["provider_id"])
+                with cols[0]:
+                    st.image(str(PROVIDER_ID_LOGOS[provider_id]), width=40)
+                    st.caption(f"({PROVIDER_ID_LABELS[provider_id]})")
                 cols[1].write(row["raw_file"])
                 cols[2].write(row["imported_at"])
                 if cols[3].button("✕", key=f"remove_{row['import_id']}"):
