@@ -1,0 +1,30 @@
+import pytest
+
+from src.parsers.currency import currency_from_number_format, currency_from_symbol
+
+
+@pytest.mark.parametrize("code", ["KRW", "JPY", "TWD", "HKD", "CNY"])
+def test_new_currencies_resolve_from_cal_style_bracket_code(code):
+    assert currency_from_number_format(f"[${code}] #,##0.00") == code
+
+
+def test_won_symbol_resolves_from_isracard_style_column():
+    assert currency_from_symbol("₩") == "KRW"
+
+
+def test_vnd_resolves_from_both_cal_and_isracard_styles():
+    # CAL uses the plain code in brackets; Isracard uses the dong symbol
+    # in its currency column — same currency, two different provider
+    # conventions, both must resolve to VND.
+    assert currency_from_number_format("[$VND] #,##0.00") == "VND"
+    assert currency_from_symbol("₫") == "VND"
+
+
+@pytest.mark.parametrize("ambiguous_symbol", ["¥", "NT$", "HK$"])
+def test_ambiguous_symbols_are_not_guessed(ambiguous_symbol):
+    # ¥ is shared by JPY and CNY; NT$/HK$ overlap with USD's "$" — none of
+    # these are mapped without a real sample file confirming which
+    # currency a given statement actually means, so they must fail loudly
+    # rather than silently resolve to a guess.
+    with pytest.raises(ValueError):
+        currency_from_symbol(ambiguous_symbol)

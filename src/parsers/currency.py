@@ -10,8 +10,23 @@ SYMBOL_TO_CURRENCY = {
     "€": "EUR",
     "THB": "THB",
     "₫": "VND",
+    "VND": "VND",
     "฿": "THB",
     "AED": "AED",
+    # CAL's demonstrated pattern for less-common currencies (THB, AED) is
+    # the plain ISO code in brackets, e.g. "[$THB]" — not a symbol — so
+    # the same is assumed here for these five.
+    "KRW": "KRW",
+    "JPY": "JPY",
+    "TWD": "TWD",
+    "HKD": "HKD",
+    "CNY": "CNY",
+    # Won's symbol is unambiguous. Deliberately NOT adding "¥" (shared by
+    # JPY and CNY) or a "$"-prefixed form for TWD/HKD (ambiguous with
+    # USD) without a real sample file to confirm which currency a given
+    # statement actually means — guessing wrong there would silently
+    # misclassify a transaction rather than fail loudly.
+    "₩": "KRW",
 }
 
 _NUMBER_FORMAT_TOKEN_RE = re.compile(r"\[\$([^\]-]+)\]")
