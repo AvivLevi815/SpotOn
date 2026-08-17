@@ -13,7 +13,8 @@ RAW_DIR = Path(__file__).resolve().parents[1] / "data" / "raw"
 def test_ingest_all_real_files_smoke(tmp_path):
     db_dir = tmp_path / "db"
 
-    results = ingestAll.ingest(db_dir=db_dir)
+    files = ingestAll.discover_raw_files(RAW_DIR)
+    results = ingestAll.ingest(files=files, db_dir=db_dir)
     assert all(r.error is None for r in results)
 
     transactions_df, imports_df = storage.load(db_dir)

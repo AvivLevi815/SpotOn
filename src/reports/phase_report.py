@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 import pandas as pd
@@ -6,19 +7,21 @@ from src.db import storage
 from src.domain import fx, phases
 from src.pipelines import ingestAll
 
-THAILAND_PHASE = next(p for p in phases.PHASES if p.name == "Thailand")
 
-
-def thailand_report(db_dir: Path) -> dict:
+def phase_report(db_dir: Path, phase_id: int) -> dict:
     """
-    Reads only the active canonical dataset, filters to the Thailand
-    phase, and converts each transaction to NIS via fx.to_nis(). Contains
-    no CAL/Isracard-specific logic — it operates purely on canonical
-    transactions.
+    Reads only the active canonical dataset, filters to phase_id, and
+    converts each transaction to NIS via fx.to_nis(). Works for any phase
+    (not just Thailand) and contains no CAL/Isracard-specific logic — it
+    operates purely on canonical transactions.
     """
 
     active_df = storage.load_active_transactions(db_dir)
-    phase_df = active_df[active_df["phase_id"] == THAILAND_PHASE.phase_id]
+    _, imports_df = storage.load(db_dir)
+    overrides = phases.load_overrides(db_dir)
+
+    effective_df = phases.apply_overrides(active_df, imports_df, overrides)
+    phase_df = effective_df[effective_df["phase_id"] == phase_id]
 
     nis_values = phase_df.apply(fx.to_nis, axis=1)
     resolved_mask = nis_values.notna()
@@ -34,6 +37,8 @@ def thailand_report(db_dir: Path) -> dict:
 
 
 def _currency_breakdown(df: pd.DataFrame, currency_column: str, amount_column: str) -> dict:
+    """Per-currency {count, total} for amount_column, raw (not NIS-converted) — for sanity-checking, not the headline total."""
+
     if df.empty:
         return {}
 
@@ -45,10 +50,14 @@ def _currency_breakdown(df: pd.DataFrame, currency_column: str, amount_column: s
     }
 
 
-def print_report(db_dir: Path = ingestAll.DB_DIR) -> None:
-    report = thailand_report(db_dir)
+def print_report(db_dir: Path, phase_id: int) -> None:
+    phase_name = next(
+        (p.name for p in phases.load_phases(db_dir) if p.phase_id == phase_id),
+        f"phase {phase_id}",
+    )
+    report = phase_report(db_dir, phase_id)
 
-    print("=== Total spent in Thailand ===")
+    print(f"=== Total spent: {phase_name} ===")
     print(f"Total: {report['total_nis']:.2f} NIS")
     print(f"Transactions included: {report['included_count']}")
     print(f"Transactions excluded/unresolved: {report['excluded_count']}")
@@ -65,4 +74,7 @@ def print_report(db_dir: Path = ingestAll.DB_DIR) -> None:
 
 
 if __name__ == "__main__":
-    print_report()
+    if len(sys.argv) != 2:
+        raise SystemExit("Usage: python -m src.reports.phase_report <phase_id>")
+
+    print_report(ingestAll.DB_DIR, int(sys.argv[1]))

@@ -18,6 +18,8 @@ class ParsedFileResult:
 
 
 def load(db_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Loads transactions.csv/imports.csv, or empty correctly-typed frames if a db_dir is fresh."""
+
     transactions_path = db_dir / "transactions.csv"
     imports_path = db_dir / "imports.csv"
 
@@ -27,6 +29,9 @@ def load(db_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
             parse_dates=["date"],
             dtype={"import_id": "Int64"},
         )
+        # Backfills any column added to the schema after this file was
+        # last written (e.g. deleted_at), so an older db/ doesn't break.
+        transactions_df = transactions_df.reindex(columns=TRANSACTION_COLUMNS)
     else:
         transactions_df = pd.DataFrame(columns=TRANSACTION_COLUMNS)
         transactions_df["import_id"] = transactions_df["import_id"].astype("Int64")
@@ -36,6 +41,7 @@ def load(db_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
             imports_path,
             dtype={"import_id": "Int64", "superseded_by": "Int64"},
         )
+        imports_df = imports_df.reindex(columns=IMPORT_COLUMNS)
     else:
         imports_df = pd.DataFrame(columns=IMPORT_COLUMNS)
         imports_df["import_id"] = imports_df["import_id"].astype("Int64")
@@ -84,6 +90,7 @@ def merge(
                 "status": "failed",
                 "error_message": result.error,
                 "superseded_by": pd.NA,
+                "deleted_at": pd.NA,
             })
             continue
 
@@ -103,6 +110,7 @@ def merge(
             "status": "valid",
             "error_message": pd.NA,
             "superseded_by": pd.NA,
+            "deleted_at": pd.NA,
         })
 
         for row in result.rows:
@@ -135,12 +143,16 @@ def merge(
 
 
 def _next_id(df: pd.DataFrame, column: str) -> int:
+    """Next sequential id for column: 1 if df has none yet, else its current max + 1."""
+
     if df.empty or df[column].isna().all():
         return 1
     return int(df[column].max()) + 1
 
 
 def _active_statement_index(imports_df: pd.DataFrame) -> dict[tuple[int, str], int]:
+    """Maps each (provider_id, statement_period) to its currently-active (valid, non-superseded) import_id."""
+
     active = imports_df[(imports_df["status"] == "valid") & imports_df["superseded_by"].isna()]
 
     return {
@@ -152,17 +164,21 @@ def _active_statement_index(imports_df: pd.DataFrame) -> dict[tuple[int, str], i
 def save(transactions_df: pd.DataFrame, imports_df: pd.DataFrame, db_dir: Path) -> None:
     db_dir.mkdir(parents=True, exist_ok=True)
 
-    _atomic_write_csv(transactions_df, db_dir / "transactions.csv")
-    _atomic_write_csv(imports_df, db_dir / "imports.csv")
+    atomic_write_csv(transactions_df, db_dir / "transactions.csv")
+    atomic_write_csv(imports_df, db_dir / "imports.csv")
 
 
-def _atomic_write_csv(df: pd.DataFrame, path: Path) -> None:
+def atomic_write_csv(df: pd.DataFrame, path: Path) -> None:
+    """Writes to a .tmp sibling then os.replace()s it onto path, so a crash mid-write never leaves a half-written file."""
+
     tmp_path = path.with_name(f".{path.name}.tmp")
     df.to_csv(tmp_path, index=False)
     os.replace(tmp_path, path)
 
 
 def load_active_transactions(db_dir: Path) -> pd.DataFrame:
+    """Transactions belonging only to currently-active (valid, non-superseded) imports."""
+
     transactions_df, imports_df = load(db_dir)
 
     active_import_ids = imports_df.loc[
@@ -173,3 +189,29 @@ def load_active_transactions(db_dir: Path) -> pd.DataFrame:
     return transactions_df[
         transactions_df["import_id"].isin(active_import_ids)
     ].reset_index(drop=True)
+
+
+def delete_import(db_dir: Path, import_id: int) -> None:
+    """
+    Hard-deletes every transaction row belonging to import_id and marks
+    that import "deleted" with a timestamp, rather than removing the
+    import row itself — the only hard-delete in this system, so the
+    import log still shows "this statement existed and was removed on X"
+    even though its financial data is gone. superseded_by is left as-is:
+    deleting the active import for a statement just leaves that statement
+    with no active import until something new is ingested for it.
+    """
+
+    transactions_df, imports_df = load(db_dir)
+
+    transactions_df = transactions_df[transactions_df["import_id"] != import_id].reset_index(drop=True)
+
+    # A deleted_at column with no deletions yet is read back as float64
+    # (all-NaN); cast to object first so a string can be assigned into it.
+    imports_df["status"] = imports_df["status"].astype(object)
+    imports_df["deleted_at"] = imports_df["deleted_at"].astype(object)
+
+    imports_df.loc[imports_df["import_id"] == import_id, "status"] = "deleted"
+    imports_df.loc[imports_df["import_id"] == import_id, "deleted_at"] = datetime.now().isoformat()
+
+    save(transactions_df, imports_df, db_dir)

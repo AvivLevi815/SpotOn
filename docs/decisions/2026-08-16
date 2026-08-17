@@ -1,0 +1,45 @@
+Decision Log — 2026-08-16
+
+Phase Override Mechanism
+
+Decision: Replace per-phase include/exclude sets with one global override table, checked before any date-range matching
+
+Reason:
+The original design gave each Phase its own include/exclude sets, checked in phase list order. With only one phase this worked, but it doesn't generalize: a key placed in Phase B's include set could still lose to Phase A's date-range match if Phase A is checked first, making "move this transaction to a different phase" ambiguous once more than one phase exists.
+
+A single override table, keyed by (provider_id, statement_period, source_row_number) and checked globally before any phase's date range, has one unambiguous meaning regardless of how many phases exist. An override target of (project_id=0, phase_id=0) means "explicitly unassigned."
+
+The key is statement identity (provider_id, statement_period) plus source_row_number rather than transaction_id, because transaction_id is reassigned on every re-ingestion of a statement (supersession) and would silently go stale.
+
+⸻
+
+Project/Phase Storage
+
+Decision: Move Project and Phase definitions from hardcoded Python lists to data files under db/
+
+Reason:
+A review UI needs to create new projects/phases at runtime, which a Python source file cannot support without a code change and restart.
+
+db/projects.csv and db/phases.csv are read by both the ingestion pipeline (assign_phase) and the UI. The ingestion pipeline's phase-matching behavior is unchanged — only the source of the config moved from code to disk.
+
+Backward compatibility: ensure_seeded() writes the original hardcoded values (project_id=1 "2026 Trip", phase_id=1 "Thailand") to these files only if they don't already exist, so already-ingested transactions' project_id/phase_id remain valid without any migration step.
+
+⸻
+
+Where Project/Phase/Override Data Lives
+
+Decision: db/projects.csv, db/phases.csv, and db/phase_overrides.csv all live inside the already-gitignored db/ directory
+
+Reason:
+db/ is already local-only generated/personal state (transactions.csv, imports.csv are never committed). Trip and phase definitions, and per-transaction manual corrections, are personal data in the same sense — not something to check into a shared repository.
+
+A fresh clone starts with none of this; the first ingest seeds projects.csv/phases.csv automatically.
+
+⸻
+
+Override History
+
+Decision: Reassigning a transaction's phase overwrites any existing override for that key rather than keeping a history of prior corrections
+
+Reason:
+Unlike import supersession — where keeping a full audit trail of "what did the system believe before I fixed the parser" is explicitly valuable — a manual phase correction has no such requirement. One row per (provider_id, statement_period, source_row_number) key, last write wins, keeps the override file simple to read and simple to reason about.

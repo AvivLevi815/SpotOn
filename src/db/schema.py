@@ -24,4 +24,30 @@ IMPORT_COLUMNS = [
     "status",
     "error_message",
     "superseded_by",
+    "deleted_at",
+]
+
+PROJECT_COLUMNS = [
+    "project_id",
+    "name",
+    "start_date",
+    "end_date",
+]
+
+PHASE_COLUMNS = [
+    "phase_id",
+    "project_id",
+    "name",
+    "start_date",
+    "end_date",
+]
+
+OVERRIDE_COLUMNS = [
+    "provider_id",
+    "statement_period",
+    "source_row_number",
+    "project_id",
+    "phase_id",
+    "created_at",
+    "note",
 ]
