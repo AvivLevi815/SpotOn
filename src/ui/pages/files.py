@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 from datetime import date
 from pathlib import Path
 
@@ -52,19 +53,31 @@ def _active_imports_by_provider(provider_id: int) -> pd.DataFrame:
 
 
 def _do_upload(provider: str, year: int, month: int, uploaded_file) -> None:
-    """Writes the uploaded bytes to the standard data/raw path and ingests just that one file."""
+    """
+    Writes the uploaded bytes to the standard data/raw path and ingests
+    just that one file, showing a spinner while it runs and a green
+    checkmark on success. Only on success does it pause briefly and then
+    rerun — a rerun resets popover-open state, so this is what actually
+    closes the "+ Add"/"Replace" popover; on failure it stays open so the
+    error and the file picker remain visible for a retry.
+    """
 
     target_path = RAW_DIR / provider / str(year) / f"{month:02d}.xlsx"
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    target_path.write_bytes(uploaded_file.getvalue())
 
-    result = ingestAll.ingest(files=[target_path], db_dir=DB_DIR, raw_dir=RAW_DIR)[0]
+    with st.status("Uploading and ingesting...", state="running") as status:
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_bytes(uploaded_file.getvalue())
 
-    if result.error:
-        st.error(f"Ingestion failed: {result.error}")
-    else:
-        st.success(f"Ingested {target_path.name} successfully.")
-        st.rerun()
+        result = ingestAll.ingest(files=[target_path], db_dir=DB_DIR, raw_dir=RAW_DIR)[0]
+
+        if result.error:
+            status.update(label=f"Ingestion failed: {result.error}", state="error")
+            return
+
+        status.update(label=f"Ingested {target_path.name} successfully.", state="complete")
+
+    time.sleep(1)
+    st.rerun()
 
 
 @st.dialog("Remove this file?")

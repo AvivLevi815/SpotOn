@@ -111,15 +111,16 @@ def main():
 
     confirm_clicked = st.button("Confirm upload", type="primary", disabled=uploaded_file is None)
     if confirm_clicked:
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        target_path.write_bytes(uploaded_file.getvalue())
+        with st.status("Uploading and ingesting...", state="running") as status:
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            target_path.write_bytes(uploaded_file.getvalue())
 
-        result = ingestAll.ingest(files=[target_path], db_dir=DB_DIR, raw_dir=RAW_DIR)[0]
+            result = ingestAll.ingest(files=[target_path], db_dir=DB_DIR, raw_dir=RAW_DIR)[0]
 
-        if result.error:
-            st.error(f"Ingestion failed: {result.error}")
-        else:
-            st.success(f"Ingested {target_path.name} successfully.")
+            if result.error:
+                status.update(label=f"Ingestion failed: {result.error}", state="error")
+            else:
+                status.update(label=f"Ingested {target_path.name} successfully.", state="complete")
 
 
 main()
