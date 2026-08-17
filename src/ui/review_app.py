@@ -11,7 +11,7 @@ import streamlit as st
 from src.db import storage
 from src.domain import phases
 from src.pipelines import ingestAll
-from src.reports import phase_report, phase_summary
+from src.reports import phase_summary
 
 # Overridable via SPOTON_DB_DIR so tests can point this at an isolated
 # tmp_path instead of the real local db/.
@@ -21,6 +21,16 @@ DB_DIR = Path(os.environ.get("SPOTON_DB_DIR", str(ingestAll.DB_DIR)))
 # to any number of phases rather than being hardcoded to "Thailand".
 PALETTE = ["#F94144", "#F3722C", "#F9C74F", "#90BE6D", "#43AA8B", "#577590", "#277DA1"]
 NO_PHASE_COLOR = "#B0B0B0"
+
+MONTH_NAMES = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+]
+
+
+def _period_label(statement_period: str) -> str:
+    year, month = statement_period.split("-")
+    return f"{MONTH_NAMES[int(month) - 1]} {year}"
 
 
 def _phase_color(phase_id: int, phases_list: list[phases.Phase]) -> str:
@@ -60,7 +70,7 @@ def _load_data(db_dir):
 
 
 def _render_summary(effective_df, phases_list):
-    """Grand total + one row per phase, each with an on-demand expander for the detailed phase_report() breakdown."""
+    """Grand total + one row per phase."""
 
     summary = phase_summary.summarize_by_phase(effective_df, phases_list)
 
@@ -80,16 +90,90 @@ def _render_summary(effective_df, phases_list):
         cols[2].write(f"{phase_stat['start_date'].isoformat()} – {phase_stat['end_date'].isoformat()}")
         cols[3].write(f"{phase_stat['total_nis']:,.2f} NIS")
 
-        # Detailed per-currency breakdown, computed on demand rather than
-        # for every phase up front — the only place this level of detail
-        # is reachable now that there's no CLI workflow to run it from.
-        with st.expander(f"Details: {phase_stat['name']}"):
-            detail = phase_report.phase_report(DB_DIR, phase_stat["phase_id"])
-            st.write(f"Unresolved: {detail['excluded_count']}")
-            st.write("By original currency:")
-            st.json(detail["totals_by_original_currency"])
-            st.write("By charged currency:")
-            st.json(detail["totals_by_charged_currency"])
+
+MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+# Scopes font-size rules to just the month-picker buttons via Streamlit's
+# key-based container CSS classes (st-key-<key>) — a supported, stable
+# way to style specific widgets, not fragile DOM scraping. Every month
+# button's wrapping container key starts with "monthbtn_"; the currently
+# selected one additionally starts with "monthbtn_sel_", so it gets the
+# larger/bolder rule on top of the shared one. Color comes from st.button's
+# native type="primary" (theme accent) vs "secondary", not custom CSS, so
+# it stays correct in both light and dark themes.
+MONTH_PICKER_CSS = """
+<style>
+div[class*="st-key-monthbtn_"] button { font-size: 1rem; }
+div[class*="st-key-monthbtn_sel_"] button { font-size: 1.5rem; font-weight: 700; }
+</style>
+"""
+
+
+def _periods_by_year(available_periods: list[str]) -> dict[int, list[int]]:
+    by_year: dict[int, list[int]] = {}
+    for period in available_periods:
+        year_str, month_str = period.split("-")
+        by_year.setdefault(int(year_str), []).append(int(month_str))
+    for months in by_year.values():
+        months.sort()
+    return by_year
+
+
+def _render_month_picker(effective_df) -> str | None:
+    """
+    A year row («/» navigation, each disabled at its respective end)
+    followed by a row of that year's available months — the selected
+    month rendered larger and in the accent color via MONTH_PICKER_CSS —
+    replacing an endless single list. The selection lives in
+    st.session_state so it survives reruns (e.g. after editing a
+    transaction's phase) instead of resetting on every interaction.
+    """
+
+    if effective_df.empty:
+        return None
+
+    available_periods = sorted(effective_df["date"].dt.strftime("%Y-%m").unique())
+    by_year = _periods_by_year(available_periods)
+    years = sorted(by_year.keys())
+
+    if "review_year" not in st.session_state or st.session_state.review_year not in years:
+        st.session_state.review_year = years[-1]
+    year = st.session_state.review_year
+
+    months_this_year = by_year[year]
+    if "review_month" not in st.session_state or st.session_state.review_month not in months_this_year:
+        st.session_state.review_month = months_this_year[-1]
+    month = st.session_state.review_month
+
+    st.markdown(MONTH_PICKER_CSS, unsafe_allow_html=True)
+
+    col_prev, col_year, col_next = st.columns([1, 4, 1])
+    with col_prev:
+        if st.button("«", disabled=(year == years[0]), key="prev_year"):
+            st.session_state.review_year = years[years.index(year) - 1]
+            st.rerun()
+    with col_year:
+        st.markdown(f"<h3 style='text-align:center;margin:0;'>{year}</h3>", unsafe_allow_html=True)
+    with col_next:
+        if st.button("»", disabled=(year == years[-1]), key="next_year"):
+            st.session_state.review_year = years[years.index(year) + 1]
+            st.rerun()
+
+    month_cols = st.columns(len(months_this_year))
+    for col, m in zip(month_cols, months_this_year):
+        is_selected = m == month
+        with col:
+            with st.container(key=f"monthbtn_{'sel' if is_selected else 'opt'}_{year}_{m}"):
+                if st.button(
+                    MONTH_ABBR[m - 1],
+                    key=f"monthpick_{year}_{m}",
+                    type="primary" if is_selected else "secondary",
+                    use_container_width=True,
+                ):
+                    st.session_state.review_month = m
+                    st.rerun()
+
+    return f"{year}-{month:02d}"
 
 
 def _render_transaction_rows(effective_df, phases_list):
@@ -205,8 +289,13 @@ def main():
     _render_summary(effective_df, phases_list)
     st.divider()
 
-    st.caption(f"{len(effective_df)} active transactions")
-    _render_transaction_rows(effective_df, phases_list)
+    selected_period = _render_month_picker(effective_df)
+    if selected_period is None:
+        st.caption("No active transactions yet.")
+    else:
+        month_df = effective_df[effective_df["date"].dt.strftime("%Y-%m") == selected_period]
+        st.caption(f"{len(month_df)} transaction(s) in {_period_label(selected_period)}")
+        _render_transaction_rows(month_df, phases_list)
 
     st.divider()
     _render_add_phase_form(phases_list)
