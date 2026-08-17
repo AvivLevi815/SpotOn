@@ -14,6 +14,8 @@ APP_PATH = Path(__file__).resolve().parents[1] / "src" / "ui" / "review_app.py"
 
 @pytest.fixture
 def seeded_db(tmp_path):
+    # STORE A (February) and STORE B (May) are in different months, so the
+    # month slider actually has something to switch between.
     transactions = [
         {
             "project_id": 1, "phase_id": 1, "phase_confidence": 1.0, "transaction_id": 1,
@@ -33,7 +35,7 @@ def seeded_db(tmp_path):
     imports_df = pd.DataFrame([{
         "import_id": 1, "provider_id": 0, "statement_period": "2026-02",
         "raw_file": "cal/2026/02.xlsx", "imported_at": "2026-02-01T00:00:00",
-        "status": "valid", "error_message": pd.NA, "superseded_by": pd.NA,
+        "status": "valid", "error_message": pd.NA, "superseded_by": pd.NA, "deleted_at": pd.NA,
     }], columns=IMPORT_COLUMNS)
 
     db_dir = tmp_path / "db"
@@ -55,7 +57,11 @@ def seeded_db(tmp_path):
     return db_dir
 
 
-def test_app_runs_and_renders_active_transactions(seeded_db, monkeypatch):
+def _row_selectbox_keys(at):
+    return [sb.key for sb in at.selectbox if sb.key.startswith("phase_")]
+
+
+def test_default_view_shows_only_the_latest_month(seeded_db, monkeypatch):
     monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
 
     at = AppTest.from_file(str(APP_PATH))
@@ -63,11 +69,32 @@ def test_app_runs_and_renders_active_transactions(seeded_db, monkeypatch):
 
     assert not at.exception
 
-    row_selectboxes = [sb for sb in at.selectbox if sb.key.startswith("phase_")]
-    assert len(row_selectboxes) == 2  # one phase dropdown per active transaction
+    # Defaults to the most recent month (May) — only STORE B's row, not STORE A's.
+    assert _row_selectbox_keys(at) == ["phase_2"]
+    assert any("1 transaction(s) in May 2026" in c.value for c in at.caption)
 
-    assert any("2 active transactions" in caption.value for caption in at.caption)
 
-    # Only STORE A (transaction_id=1, phase_id=1) is phase-assigned;
-    # STORE B (phase_id=0) must not contribute to the total.
+def test_moving_the_slider_switches_the_visible_month(seeded_db, monkeypatch):
+    monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.select_slider[0].set_value("2026-02")
+    at.run()
+
+    assert not at.exception
+    assert _row_selectbox_keys(at) == ["phase_1"]
+    assert any("1 transaction(s) in February 2026" in c.value for c in at.caption)
+
+
+def test_summary_metric_stays_global_regardless_of_selected_month(seeded_db, monkeypatch):
+    monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    # Only STORE A (transaction_id=1, phase_id=1) is phase-assigned; STORE
+    # B (phase_id=0) must not contribute — and this must hold even though
+    # the slider currently defaults to May (STORE B's month).
     assert at.metric[0].value == "10.00 NIS"

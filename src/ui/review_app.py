@@ -22,6 +22,16 @@ DB_DIR = Path(os.environ.get("SPOTON_DB_DIR", str(ingestAll.DB_DIR)))
 PALETTE = ["#F94144", "#F3722C", "#F9C74F", "#90BE6D", "#43AA8B", "#577590", "#277DA1"]
 NO_PHASE_COLOR = "#B0B0B0"
 
+MONTH_NAMES = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+]
+
+
+def _period_label(statement_period: str) -> str:
+    year, month = statement_period.split("-")
+    return f"{MONTH_NAMES[int(month) - 1]} {year}"
+
 
 def _phase_color(phase_id: int, phases_list: list[phases.Phase]) -> str:
     """Palette color for phase_id, cycling if there are more phases than palette colors; a fixed gray for "No phase"."""
@@ -90,6 +100,29 @@ def _render_summary(effective_df, phases_list):
             st.json(detail["totals_by_original_currency"])
             st.write("By charged currency:")
             st.json(detail["totals_by_charged_currency"])
+
+
+def _select_month(effective_df) -> str | None:
+    """
+    Renders a slider over every "YYYY-MM" that actually occurs in
+    effective_df (chronological, defaulting to the most recent), rather
+    than an endless single list — returns the selected period, or None if
+    there are no transactions at all.
+    """
+
+    if effective_df.empty:
+        return None
+
+    available_periods = sorted(effective_df["date"].dt.strftime("%Y-%m").unique())
+
+    if len(available_periods) == 1:
+        st.caption(_period_label(available_periods[0]))
+        return available_periods[0]
+
+    return st.select_slider(
+        "Month", options=available_periods, value=available_periods[-1],
+        format_func=_period_label,
+    )
 
 
 def _render_transaction_rows(effective_df, phases_list):
@@ -205,8 +238,13 @@ def main():
     _render_summary(effective_df, phases_list)
     st.divider()
 
-    st.caption(f"{len(effective_df)} active transactions")
-    _render_transaction_rows(effective_df, phases_list)
+    selected_period = _select_month(effective_df)
+    if selected_period is None:
+        st.caption("No active transactions yet.")
+    else:
+        month_df = effective_df[effective_df["date"].dt.strftime("%Y-%m") == selected_period]
+        st.caption(f"{len(month_df)} transaction(s) in {_period_label(selected_period)}")
+        _render_transaction_rows(month_df, phases_list)
 
     st.divider()
     _render_add_phase_form(phases_list)
