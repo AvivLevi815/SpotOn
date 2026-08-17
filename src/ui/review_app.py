@@ -11,7 +11,7 @@ import streamlit as st
 from src.db import storage
 from src.domain import phases
 from src.pipelines import ingestAll
-from src.reports import phase_report, phase_summary
+from src.reports import phase_summary
 
 # Overridable via SPOTON_DB_DIR so tests can point this at an isolated
 # tmp_path instead of the real local db/.
@@ -70,7 +70,7 @@ def _load_data(db_dir):
 
 
 def _render_summary(effective_df, phases_list):
-    """Grand total + one row per phase, each with an on-demand expander for the detailed phase_report() breakdown."""
+    """Grand total + one row per phase."""
 
     summary = phase_summary.summarize_by_phase(effective_df, phases_list)
 
@@ -89,17 +89,6 @@ def _render_summary(effective_df, phases_list):
         cols[1].write(phase_stat["name"])
         cols[2].write(f"{phase_stat['start_date'].isoformat()} – {phase_stat['end_date'].isoformat()}")
         cols[3].write(f"{phase_stat['total_nis']:,.2f} NIS")
-
-        # Detailed per-currency breakdown, computed on demand rather than
-        # for every phase up front — the only place this level of detail
-        # is reachable now that there's no CLI workflow to run it from.
-        with st.expander(f"Details: {phase_stat['name']}"):
-            detail = phase_report.phase_report(DB_DIR, phase_stat["phase_id"])
-            st.write(f"Unresolved: {detail['excluded_count']}")
-            st.write("By original currency:")
-            st.json(detail["totals_by_original_currency"])
-            st.write("By charged currency:")
-            st.json(detail["totals_by_charged_currency"])
 
 
 MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
