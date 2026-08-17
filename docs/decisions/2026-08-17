@@ -1,0 +1,39 @@
+Decision Log — 2026-08-17
+
+Hard Deletion of Transactions
+
+Decision: A user-triggered "remove this file" action hard-deletes that import's transaction rows from transactions.csv, but keeps the import's row in imports.csv with status="deleted" and a new deleted_at timestamp
+
+Reason:
+Every other part of this system is built around never deleting anything — import supersession keeps old data, failed imports keep a record. Hard deletion is a deliberate, narrow exception: the user explicitly wants a way to permanently retract a statement they uploaded by mistake, not just supersede it.
+
+Keeping the import row (rather than removing it too) preserves the same "something happened, and we can see it happened" property everywhere else in this system relies on — you can still see "statement X was ingested on date Y and removed on date Z," even though its financial data is gone.
+
+⸻
+
+Reintroducing archive/
+
+Decision: A removed raw file is moved into archive/<original-stem>_deleted_<timestamp>_<serial>.xlsx
+
+Reason:
+This is not the same mechanism as the old archive_existing_db() (removed when import supersession replaced it) — that one snapshotted the entire db/ directory before every ingest run, which supersession made redundant since the audit trail now lives in the transaction/import data itself.
+
+This is narrower and serves a different purpose: when a raw file's *transactions* are hard-deleted, its *original bytes* would otherwise be gone with no trace at all. Archiving preserves them, using the same serial-number collision-avoidance pattern the old mechanism used.
+
+⸻
+
+Removal Is Only Offered for Active Imports
+
+Decision: The upload UI's "remove" action is only available on currently-active imports, not on historical (superseded or already-deleted) ones
+
+Reason:
+Raw files live at a fixed path per (provider, month) — data/raw/<provider>/<year>/<month>.xlsx — and every re-upload for that slot overwrites the same path. Only the currently-active import for a slot has a real, safely-archivable file still on disk; a superseded entry's original bytes were already overwritten by whatever replaced it. Offering "remove" on a historical entry would have nothing correct to archive.
+
+⸻
+
+No More CLI/Bulk Ingestion
+
+Decision: python -m src.pipelines.ingestAll (and ingest(files=None) auto-discovering everything under data/raw/) is removed entirely; ingest(files=[...]) now requires an explicit file list
+
+Reason:
+Ingestion is now exclusively UI-driven: upload one file, match it to a provider/month, optionally remove what's already there, then that one file gets ingested via ingest(files=[target_path]). Keeping a separate bulk path around would mean two different ways to get data into the system with different failure/review characteristics.

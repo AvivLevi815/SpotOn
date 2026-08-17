@@ -7,6 +7,15 @@ from src.parsers.currency import currency_from_number_format
 
 
 def parse(file_path: Path) -> list[dict]:
+    """
+    Scans the sheet for every repeated header row (a CAL statement can
+    have one table per settlement currency, e.g. an ILS table plus a
+    "charged in dollars" table) and reads data rows under each until the
+    date column stops holding a real date. Returns canonical dict rows
+    with no ids/project/phase fields — those are added later by the
+    orchestrator, not the parser.
+    """
+
     workbook = load_workbook(file_path, data_only=True)
     sheet = workbook[workbook.sheetnames[0]]
 
@@ -31,6 +40,9 @@ def _cell_text(cell) -> str:
 
 
 def _is_header_row(row) -> bool:
+    # Matches on "תאריך" (date) + "בית עסק" (merchant) rather than the full
+    # header text, since CAL wraps the header cell text with embedded
+    # newlines that vary slightly between files.
     return (
         len(row) >= 2
         and "תאריך" in _cell_text(row[0])

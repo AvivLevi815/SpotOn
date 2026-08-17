@@ -16,6 +16,7 @@ RAW_DIR = ROOT / "data" / "raw"
 
 
 def inspect_cell_formats(path):
+    """Dumps openpyxl's cell.number_format for every numeric cell — CAL's currency is only visible here, not in the raw value."""
 
     wb = load_workbook(path)
 
@@ -36,6 +37,8 @@ def inspect_cell_formats(path):
                         cell.number_format
                     )
 def inspect_excel(path: Path):
+    """Prints sheet names/shapes, the first 20 rows, and any row matching a financial-keyword — for exploring a new/unfamiliar statement layout."""
+
     print("=" * 80)
     print(f"FILE: {path}")
     print("=" * 80)

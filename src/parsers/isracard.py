@@ -9,6 +9,14 @@ _DATE_FORMAT = "%d.%m.%y"
 
 
 def parse(file_path: Path) -> list[dict]:
+    """
+    Finds the single header row and reads data rows under it until a row's
+    date column stops parsing as a DD.MM.YY date (the totals row and the
+    trailing legal-disclaimer text both fail this check). Returns
+    canonical dict rows with no ids/project/phase fields — those are
+    added later by the orchestrator, not the parser.
+    """
+
     workbook = load_workbook(file_path, data_only=True)
     sheet = workbook[workbook.sheetnames[0]]
 
@@ -33,6 +41,9 @@ def _cell_text(cell) -> str:
 
 
 def _is_header_row(row) -> bool:
+    # Matches on "תאריך" (date) + "בית עסק" (merchant) column text rather
+    # than the exact header string, for the same robustness reason as
+    # src/parsers/cal.py.
     return (
         len(row) >= 2
         and "תאריך" in _cell_text(row[0])
@@ -41,6 +52,8 @@ def _is_header_row(row) -> bool:
 
 
 def _parse_date(value):
+    """Returns None (not a raised error) for anything that isn't a DD.MM.YY string — used as the data-row/table-end check."""
+
     if not isinstance(value, str):
         return None
 

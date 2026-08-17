@@ -1,6 +1,11 @@
+import shutil
+from datetime import datetime
 from pathlib import Path
 
+import pandas as pd
+
 from src.db import storage, validation
+from src.domain import phases
 from src.parsers import cal, isracard
 
 # ---------------------------------------------------------------------
@@ -11,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 RAW_DIR = ROOT / "data" / "raw"
 DB_DIR = ROOT / "db"
+ARCHIVE_DIR = ROOT / "archive"
 
 # ---------------------------------------------------------------------
 # Provider registry: provider name -> (provider_id, parse_fn)
@@ -20,13 +26,6 @@ PROVIDER_PARSERS = {
     "cal": (0, cal.parse),
     "isracard": (1, isracard.parse),
 }
-
-# Temporary defaults for canonical fields with no data source yet
-# (project/phase classification, credit-card enum). Applied explicitly
-# here rather than inside the provider-specific parsers.
-PROJECT_ID_DEFAULT = 0
-PHASE_ID_DEFAULT = 0
-PHASE_CONFIDENCE_DEFAULT = 0.0
 
 
 # ---------------------------------------------------------------------
@@ -38,6 +37,8 @@ def ensure_directories(raw_dir: Path = RAW_DIR) -> None:
 
 
 def discover_raw_files(raw_dir: Path = RAW_DIR) -> list[Path]:
+    """All provider files under raw_dir with a supported extension, sorted for deterministic ordering."""
+
     supported_suffixes = {
         ".csv",
         ".xlsx",
@@ -55,6 +56,8 @@ def discover_raw_files(raw_dir: Path = RAW_DIR) -> list[Path]:
 
 
 def detect_provider(file: Path) -> str:
+    """Provider name inferred from a "cal"/"isracard" path component in file's location."""
+
     parts = [p.lower() for p in file.parts]
 
     if "cal" in parts:
@@ -83,7 +86,9 @@ def derive_statement_period(file: Path) -> str:
     return f"{year}-{int(month):02d}"
 
 
-def parse_and_validate_file(file: Path) -> storage.ParsedFileResult:
+def parse_and_validate_file(file: Path, phase_config: phases.PhaseConfig) -> storage.ParsedFileResult:
+    """Parses, validates, and phase-assigns one file; any failure is captured as a ParsedFileResult.error, not raised."""
+
     provider = detect_provider(file)
     provider_id, parse_fn = PROVIDER_PARSERS[provider]
     statement_period = derive_statement_period(file)
@@ -101,9 +106,12 @@ def parse_and_validate_file(file: Path) -> storage.ParsedFileResult:
         )
 
     for row in rows:
-        row["project_id"] = PROJECT_ID_DEFAULT
-        row["phase_id"] = PHASE_ID_DEFAULT
-        row["phase_confidence"] = PHASE_CONFIDENCE_DEFAULT
+        project_id, phase_id, phase_confidence = phases.assign_phase(
+            provider_id, statement_period, row, phase_config
+        )
+        row["project_id"] = project_id
+        row["phase_id"] = phase_id
+        row["phase_confidence"] = phase_confidence
         row["credit_card_enum"] = provider_id
 
     return storage.ParsedFileResult(
@@ -115,28 +123,63 @@ def parse_and_validate_file(file: Path) -> storage.ParsedFileResult:
     )
 
 
+def archive_raw_file(file: Path, archive_dir: Path) -> Path:
+    """
+    Moves file into archive_dir renamed with a deletion timestamp and a
+    collision-avoiding serial number, so a removed raw file's original
+    bytes stay recoverable rather than being lost outright.
+    """
+
+    archive_dir.mkdir(parents=True, exist_ok=True)
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    serial = 1
+    while True:
+        candidate = archive_dir / f"{file.stem}_deleted_{timestamp}_{serial:03d}{file.suffix}"
+        if not candidate.exists():
+            break
+        serial += 1
+
+    shutil.move(str(file), str(candidate))
+    return candidate
+
+
+def remove_import(db_dir: Path, raw_dir: Path, archive_dir: Path, import_id: int) -> None:
+    """
+    Hard-deletes import_id's transactions (storage.delete_import) and, if
+    it was the currently-active import for its raw file, archives that
+    file too. A superseded import's raw file was already overwritten by
+    whatever replaced it, so there's nothing distinct left to archive for
+    those — only the active case has real bytes still on disk.
+    """
+
+    _, imports_df = storage.load(db_dir)
+    import_row = imports_df.loc[imports_df["import_id"] == import_id].iloc[0]
+
+    is_active = import_row["status"] == "valid" and pd.isna(import_row["superseded_by"])
+    raw_file_path = raw_dir / import_row["raw_file"]
+
+    storage.delete_import(db_dir, import_id)
+
+    if is_active and raw_file_path.exists():
+        archive_raw_file(raw_file_path, archive_dir)
+
+
 # ---------------------------------------------------------------------
-# Main
+# Ingestion
 # ---------------------------------------------------------------------
 
 def ingest(
-    files: list[Path] | None = None,
+    files: list[Path],
     db_dir: Path = DB_DIR,
     raw_dir: Path = RAW_DIR,
 ) -> list[storage.ParsedFileResult]:
+    """Parses/validates/phase-assigns each file and merges the results into db_dir via supersession."""
+
     ensure_directories(raw_dir)
 
-    if files is None:
-        print("Discovering raw files...")
-
-        files = discover_raw_files(raw_dir)
-
-        print(f"Found {len(files)} files.")
-
-        if len(files) == 0:
-            raise RuntimeError(f"No input files found under {raw_dir}")
-
-    results = [parse_and_validate_file(file) for file in files]
+    phase_config = phases.load_phase_config(db_dir)
+    results = [parse_and_validate_file(file, phase_config) for file in files]
 
     for result in results:
         status = "failed" if result.error else "valid"
@@ -150,14 +193,4 @@ def ingest(
 
     storage.save(transactions_df, imports_df, db_dir)
 
-    print("Ingestion complete.")
-
     return results
-
-
-def main():
-    ingest()
-
-
-if __name__ == "__main__":
-    main()
