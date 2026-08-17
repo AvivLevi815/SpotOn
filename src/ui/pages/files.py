@@ -22,6 +22,10 @@ ARCHIVE_DIR = Path(os.environ.get("SPOTON_ARCHIVE_DIR", str(ingestAll.ARCHIVE_DI
 
 PROVIDER_LABELS = {"cal": "CAL", "isracard": "Isracard"}
 
+# Official CAL/Isracard logos, sourced from Wikimedia Commons.
+ASSETS_DIR = Path(__file__).resolve().parents[1] / "assets"
+PROVIDER_LOGOS = {"cal": ASSETS_DIR / "cal_logo.png", "isracard": ASSETS_DIR / "isracard_logo.png"}
+
 MONTH_NAMES = [
     "January", "February", "March", "April", "May", "June",
     "July", "August", "September", "October", "November", "December",
@@ -128,7 +132,9 @@ def _render_file_card(provider: str, row) -> None:
 
 
 def _render_provider_section(provider: str, provider_id: int) -> None:
-    st.subheader(PROVIDER_LABELS[provider])
+    col_logo, col_title = st.columns([1, 8], vertical_alignment="center")
+    col_logo.image(str(PROVIDER_LOGOS[provider]), width=50)
+    col_title.subheader(PROVIDER_LABELS[provider])
 
     active = _active_imports_by_provider(provider_id)
     # The leading "add" card plus one card per active file, laid out in a

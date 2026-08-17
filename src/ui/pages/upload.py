@@ -20,8 +20,12 @@ RAW_DIR = Path(os.environ.get("SPOTON_RAW_DIR", str(ingestAll.RAW_DIR)))
 ARCHIVE_DIR = Path(os.environ.get("SPOTON_ARCHIVE_DIR", str(ingestAll.ARCHIVE_DIR)))
 
 PROVIDER_LABELS = {"cal": "CAL", "isracard": "Isracard"}
-PROVIDER_ID_LABELS = {
-    provider_id: PROVIDER_LABELS[name]
+
+# Official CAL/Isracard logos, sourced from Wikimedia Commons.
+ASSETS_DIR = Path(__file__).resolve().parents[1] / "assets"
+PROVIDER_LOGOS = {"cal": ASSETS_DIR / "cal_logo.png", "isracard": ASSETS_DIR / "isracard_logo.png"}
+PROVIDER_ID_LOGOS = {
+    provider_id: PROVIDER_LOGOS[name]
     for name, (provider_id, _) in ingestAll.PROVIDER_PARSERS.items()
 }
 
@@ -64,11 +68,17 @@ def main():
 
     ingestAll.ensure_directories(RAW_DIR)
 
-    provider = st.selectbox(
-        "Provider", options=list(PROVIDER_LABELS.keys()), format_func=lambda p: PROVIDER_LABELS[p],
-    )
-    month_date = st.date_input("Statement month (pick any day in the target month)", value=dt.date.today())
-    uploaded_file = st.file_uploader("Statement file", type=["xlsx", "xls"])
+    with st.container(border=True):
+        col_logo, col_select = st.columns([1, 4], vertical_alignment="center")
+        with col_select:
+            provider = st.selectbox(
+                "Provider", options=list(PROVIDER_LABELS.keys()), format_func=lambda p: PROVIDER_LABELS[p],
+            )
+        with col_logo:
+            st.image(str(PROVIDER_LOGOS[provider]), width=90)
+
+        month_date = st.date_input("Statement month (pick any day in the target month)", value=dt.date.today())
+        uploaded_file = st.file_uploader("Statement file", type=["xlsx", "xls"])
 
     year, month = month_date.year, month_date.month
     statement_period = f"{year}-{month:02d}"
@@ -81,12 +91,13 @@ def main():
         st.caption("Nothing on file for this month yet.")
     else:
         for _, row in existing.iterrows():
-            cols = st.columns([1, 3, 3, 1])
-            cols[0].write(PROVIDER_ID_LABELS.get(int(row["provider_id"]), str(row["provider_id"])))
-            cols[1].write(row["raw_file"])
-            cols[2].write(row["imported_at"])
-            if cols[3].button("✕", key=f"remove_{row['import_id']}"):
-                _confirm_remove(row)
+            with st.container(border=True):
+                cols = st.columns([1, 3, 3, 1], vertical_alignment="center")
+                cols[0].image(str(PROVIDER_ID_LOGOS[int(row["provider_id"])]), width=60)
+                cols[1].write(row["raw_file"])
+                cols[2].write(row["imported_at"])
+                if cols[3].button("✕", key=f"remove_{row['import_id']}"):
+                    _confirm_remove(row)
 
     st.divider()
 
