@@ -14,8 +14,9 @@ APP_PATH = Path(__file__).resolve().parents[1] / "src" / "ui" / "review_app.py"
 
 @pytest.fixture
 def seeded_db(tmp_path):
-    # STORE A (February) and STORE B (May) are in different months, so the
-    # month slider actually has something to switch between.
+    # Three different months across two different years, so both the
+    # month-button row and the year «/» navigation have something real to
+    # exercise.
     transactions = [
         {
             "project_id": 1, "phase_id": 1, "phase_confidence": 1.0, "transaction_id": 1,
@@ -28,6 +29,12 @@ def seeded_db(tmp_path):
             "date": datetime(2026, 5, 1), "original_amount": 20.0, "original_currency": "ILS",
             "charged_amount": 20.0, "charged_currency": "ILS", "business_name": "STORE B",
             "is_cash": False, "import_id": 1, "credit_card_enum": 0, "source_row_number": 2,
+        },
+        {
+            "project_id": 0, "phase_id": 0, "phase_confidence": 0.0, "transaction_id": 3,
+            "date": datetime(2025, 11, 1), "original_amount": 30.0, "original_currency": "ILS",
+            "charged_amount": 30.0, "charged_currency": "ILS", "business_name": "STORE C",
+            "is_cash": False, "import_id": 1, "credit_card_enum": 0, "source_row_number": 3,
         },
     ]
     transactions_df = pd.DataFrame(transactions, columns=TRANSACTION_COLUMNS)
@@ -61,7 +68,7 @@ def _row_selectbox_keys(at):
     return [sb.key for sb in at.selectbox if sb.key.startswith("phase_")]
 
 
-def test_default_view_shows_only_the_latest_month(seeded_db, monkeypatch):
+def test_default_view_shows_the_latest_year_and_month(seeded_db, monkeypatch):
     monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
 
     at = AppTest.from_file(str(APP_PATH))
@@ -69,23 +76,44 @@ def test_default_view_shows_only_the_latest_month(seeded_db, monkeypatch):
 
     assert not at.exception
 
-    # Defaults to the most recent month (May) — only STORE B's row, not STORE A's.
+    # Defaults to the latest year (2026) and its latest month (May) —
+    # only STORE B's row.
     assert _row_selectbox_keys(at) == ["phase_2"]
     assert any("1 transaction(s) in May 2026" in c.value for c in at.caption)
 
+    # Already at the most recent year: next-year is disabled.
+    assert at.button(key="next_year").disabled
+    assert not at.button(key="prev_year").disabled
 
-def test_moving_the_slider_switches_the_visible_month(seeded_db, monkeypatch):
+
+def test_clicking_a_month_button_switches_within_the_year(seeded_db, monkeypatch):
     monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
 
     at = AppTest.from_file(str(APP_PATH))
     at.run()
 
-    at.select_slider[0].set_value("2026-02")
-    at.run()
+    at.button(key="monthpick_2026_2").click().run()
 
     assert not at.exception
     assert _row_selectbox_keys(at) == ["phase_1"]
     assert any("1 transaction(s) in February 2026" in c.value for c in at.caption)
+
+
+def test_prev_year_button_switches_year_and_defaults_to_its_latest_month(seeded_db, monkeypatch):
+    monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.button(key="prev_year").click().run()
+
+    assert not at.exception
+    assert _row_selectbox_keys(at) == ["phase_3"]
+    assert any("1 transaction(s) in November 2025" in c.value for c in at.caption)
+
+    # Now at the earliest year: prev-year is disabled, next-year is not.
+    assert at.button(key="prev_year").disabled
+    assert not at.button(key="next_year").disabled
 
 
 def test_summary_metric_stays_global_regardless_of_selected_month(seeded_db, monkeypatch):
@@ -94,7 +122,7 @@ def test_summary_metric_stays_global_regardless_of_selected_month(seeded_db, mon
     at = AppTest.from_file(str(APP_PATH))
     at.run()
 
-    # Only STORE A (transaction_id=1, phase_id=1) is phase-assigned; STORE
-    # B (phase_id=0) must not contribute — and this must hold even though
-    # the slider currently defaults to May (STORE B's month).
+    # Only STORE A (transaction_id=1, phase_id=1) is phase-assigned;
+    # neither STORE B nor STORE C (phase_id=0) should contribute — and
+    # this must hold even though the picker currently shows May 2026.
     assert at.metric[0].value == "10.00 NIS"
