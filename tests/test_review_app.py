@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -131,3 +131,28 @@ def test_summary_metric_stays_global_regardless_of_selected_month(seeded_db, mon
     # neither STORE B nor STORE C (phase_id=0) should contribute — and
     # this must hold even though the picker currently shows May 2026.
     assert at.metric[0].value == "10.00 NIS"
+
+
+def test_add_phase_form_persists_and_triggers_confirmation(seeded_db, monkeypatch):
+    monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.text_input(key="new_phase_name").set_value("Vietnam")
+    at.selectbox(key="new_phase_project_id").set_value(1)
+    at.date_input(key="new_phase_start").set_value(date(2026, 2, 27))
+    at.date_input(key="new_phase_end").set_value(date(2026, 3, 10))
+
+    submit = next(b for b in at.button if b.label == "Add phase")
+    submit.click().run()
+
+    assert not at.exception
+    assert any(p.name == "Vietnam" for p in phases.load_phases(seeded_db))
+    # The dialog-trigger flag is set then popped within the same rerun
+    # cascade st.rerun() causes after a successful submit — confirms the
+    # confirmation dialog's code path runs without error. AppTest has no
+    # real frontend, so the modal's on-screen appearance, its
+    # click-outside-to-close behavior, and the form's clear_on_submit
+    # field reset (implemented frontend-side) aren't verifiable here.
+    assert "phase_added_details" not in at.session_state

@@ -228,6 +228,15 @@ def _render_transaction_rows(effective_df, phases_list):
             st.rerun()
 
 
+@st.dialog("Phase added")
+def _render_phase_added_dialog(details: dict):
+    # dismissible=True is the st.dialog default, so clicking outside the
+    # modal (or the "X", or Escape) already closes it with no extra code.
+    st.success(f"'{details['name']}' was added")
+    st.write(f"**Project:** {details['project_name']}")
+    st.write(f"**Dates:** {details['start_date']} → {details['end_date']}")
+
+
 def _render_add_phase_form(phases_list):
     projects = phases.load_projects(DB_DIR)
     project_options = {p.project_id: p.name for p in projects}
@@ -238,7 +247,7 @@ def _render_add_phase_form(phases_list):
         st.info("Add a project first.")
         return
 
-    with st.form("add_phase_form"):
+    with st.form("add_phase_form", clear_on_submit=True):
         name = st.text_input("Phase name", key="new_phase_name")
         project_id = st.selectbox(
             "Project", options=list(project_options.keys()),
@@ -255,7 +264,15 @@ def _render_add_phase_form(phases_list):
                 start_date=start, end_date=end,
             )
             phases.save_phases(phases_list + [new_phase], DB_DIR)
-            st.success(f"Added phase '{name}'")
+            # Stashed in session_state and shown after the rerun (rather
+            # than inline here) so the success dialog survives the rerun
+            # that clear_on_submit triggers to reset the form's fields.
+            st.session_state["phase_added_details"] = {
+                "name": new_phase.name,
+                "project_name": project_options[project_id],
+                "start_date": new_phase.start_date.isoformat(),
+                "end_date": new_phase.end_date.isoformat(),
+            }
             st.rerun()
 
 
@@ -283,6 +300,12 @@ def _render_add_project_form():
 def main():
     st.set_page_config(page_title="Phase Review", layout="wide")
     st.title("Transaction Phase Review")
+
+    # Popped (not just read) so the dialog only opens once, right after
+    # the rerun that follows a successful "Add phase" submit, and doesn't
+    # reopen on every subsequent rerun of the page.
+    if "phase_added_details" in st.session_state:
+        _render_phase_added_dialog(st.session_state.pop("phase_added_details"))
 
     effective_df, phases_list = _load_data(DB_DIR)
 
