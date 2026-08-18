@@ -77,7 +77,7 @@ def _render_summary(effective_df, phases_list):
 
     st.metric("Total spent (assigned to a phase)", f"{summary['total_nis']:,.2f} NIS")
     if summary["unresolved_count"]:
-        st.caption(f"{summary['unresolved_count']} transaction(s) excluded: no exchange rate available")
+        st.caption(f"{summary['unresolved_count']} transaction(s) excluded: {_unresolved_reason(summary['pending_count'], summary['unresolved_count'])}")
 
     if not summary["phases"]:
         return
@@ -93,11 +93,28 @@ def _render_summary(effective_df, phases_list):
         total_label = f"{phase_stat['total_nis']:,.2f} NIS"
         if phase_stat["excluded_count"]:
             # Without this, a phase whose total looks "too low" gives no
-            # visible clue that transactions are being silently dropped
-            # for lacking a resolvable exchange rate — the grand-total
-            # caption above only reports this in aggregate, not per phase.
-            total_label += f" ⚠️ {phase_stat['excluded_count']} unresolved"
+            # visible clue that transactions are being silently dropped —
+            # either still processed by the bank or lacking a resolvable
+            # exchange rate — the grand-total caption above only reports
+            # this in aggregate, not per phase.
+            other_count = phase_stat["excluded_count"] - phase_stat["pending_count"]
+            parts = []
+            if phase_stat["pending_count"]:
+                parts.append(f"{phase_stat['pending_count']} processed by the bank")
+            if other_count:
+                parts.append(f"{other_count} unresolved")
+            total_label += " ⚠️ " + ", ".join(parts)
         cols[3].write(total_label)
+
+
+def _unresolved_reason(pending_count: int, unresolved_count: int) -> str:
+    """Wording for the grand-total caption: distinguishes bank-pending transactions from a missing exchange rate, or both when mixed."""
+
+    if pending_count == unresolved_count:
+        return "processed by the bank"
+    if pending_count == 0:
+        return "no exchange rate available"
+    return f"{pending_count} processed by the bank, {unresolved_count - pending_count} with no exchange rate available"
 
 
 MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]

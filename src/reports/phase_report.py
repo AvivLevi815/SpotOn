@@ -26,11 +26,16 @@ def phase_report(db_dir: Path, phase_id: int) -> dict:
 
     nis_values = phase_df.apply(fx.to_nis, axis=1)
     resolved_mask = nis_values.notna()
+    pending_mask = phase_df.apply(fx.is_pending, axis=1)
 
     return {
         "total_nis": float(nis_values[resolved_mask].sum()),
         "included_count": int(resolved_mask.sum()),
         "excluded_count": int((~resolved_mask).sum()),
+        # Subset of excluded_count still awaiting bank settlement (see
+        # fx.is_pending) rather than unresolved for some other reason,
+        # e.g. a missing exchange rate — distinct messaging in print_report.
+        "pending_count": int(pending_mask.sum()),
         "unresolved_transaction_ids": phase_df.loc[~resolved_mask, "transaction_id"].tolist(),
         "totals_by_original_currency": _currency_breakdown(phase_df, "original_currency", "original_amount"),
         "totals_by_charged_currency": _currency_breakdown(phase_df, "charged_currency", "charged_amount"),
@@ -62,6 +67,8 @@ def print_report(db_dir: Path, phase_id: int) -> None:
     print(f"Total: {report['total_nis']:.2f} NIS")
     print(f"Transactions included: {report['included_count']}")
     print(f"Transactions excluded/unresolved: {report['excluded_count']}")
+    if report["pending_count"]:
+        print(f"  of which processed by the bank (charge not yet settled): {report['pending_count']}")
     if report["unresolved_transaction_ids"]:
         print(f"Unresolved transaction_ids: {report['unresolved_transaction_ids']}")
 

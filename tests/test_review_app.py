@@ -208,6 +208,45 @@ def test_phase_row_flags_unresolved_transactions(tmp_path, monkeypatch):
     assert any("1 unresolved" in w.value for w in at.markdown)
 
 
+def test_phase_row_flags_pending_transactions_distinctly(tmp_path, monkeypatch):
+    # A NaN charged_amount (see fx.is_pending / src/parsers/cal.py) means
+    # the bank hasn't settled the charge yet — a different reason than a
+    # missing exchange rate, and must say so distinctly rather than
+    # lumping both under the generic "unresolved" label.
+    transactions_df = pd.DataFrame([
+        {
+            "project_id": 1, "phase_id": 1, "phase_confidence": 1.0, "transaction_id": 1,
+            "date": datetime(2026, 2, 1), "original_amount": 10.0, "original_currency": "AUD",
+            "charged_amount": float("nan"), "charged_currency": "AUD", "business_name": "PENDING STORE",
+            "is_cash": False, "import_id": 1, "credit_card_enum": 0, "source_row_number": 1,
+        },
+    ], columns=TRANSACTION_COLUMNS)
+    imports_df = pd.DataFrame([{
+        "import_id": 1, "provider_id": 0, "statement_period": "2026-02",
+        "raw_file": "cal/2026/02.xlsx", "imported_at": "2026-02-01T00:00:00",
+        "status": "valid", "error_message": pd.NA, "superseded_by": pd.NA, "deleted_at": pd.NA,
+    }], columns=IMPORT_COLUMNS)
+
+    db_dir = tmp_path / "db"
+    storage.save(transactions_df, imports_df, db_dir)
+    phases.save_projects([
+        phases.Project(project_id=1, name="2026 Trip", start_date=date(2026, 1, 1), end_date=date(2026, 12, 31)),
+    ], db_dir)
+    phases.save_phases([
+        phases.Phase(phase_id=1, project_id=1, name="Thailand", start_date=date(2026, 1, 16), end_date=date(2026, 2, 26)),
+    ], db_dir)
+
+    monkeypatch.setenv("SPOTON_DB_DIR", str(db_dir))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    assert not at.exception
+    assert any("1 processed by the bank" in w.value for w in at.markdown)
+    assert not any("1 unresolved" in w.value for w in at.markdown)
+    assert any("processed by the bank" in c.value for c in at.caption)
+
+
 def test_add_phase_form_persists_and_triggers_confirmation(seeded_db, monkeypatch):
     monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
 

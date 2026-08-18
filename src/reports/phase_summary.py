@@ -18,6 +18,7 @@ def summarize_by_phase(effective_df: pd.DataFrame, phases_list: list[phases.Phas
 
     assigned_df = effective_df[effective_df["phase_id"] != 0].copy()
     assigned_df["nis_value"] = assigned_df.apply(fx.to_nis, axis=1)
+    assigned_df["is_pending"] = assigned_df.apply(fx.is_pending, axis=1)
     resolved_mask = assigned_df["nis_value"].notna()
 
     per_phase = []
@@ -34,10 +35,15 @@ def summarize_by_phase(effective_df: pd.DataFrame, phases_list: list[phases.Phas
             "total_nis": float(phase_rows.loc[phase_resolved, "nis_value"].sum()),
             "included_count": int(phase_resolved.sum()),
             "excluded_count": int((~phase_resolved).sum()),
+            # Subset of excluded_count still awaiting bank settlement
+            # (see fx.is_pending) rather than unresolved for some other
+            # reason, e.g. a missing exchange rate — distinct messaging.
+            "pending_count": int(phase_rows["is_pending"].sum()),
         })
 
     return {
         "total_nis": float(assigned_df.loc[resolved_mask, "nis_value"].sum()),
         "unresolved_count": int((~resolved_mask).sum()),
+        "pending_count": int(assigned_df["is_pending"].sum()),
         "phases": per_phase,
     }

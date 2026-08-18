@@ -193,6 +193,19 @@ def get_rate_to_ils(currency: str, rate_date: date) -> float | None:
     return None
 
 
+def is_pending(row) -> bool:
+    """
+    True if a transaction is unresolved specifically because its bank
+    hasn't finished settling it yet (NaN charged_amount, set by the CAL
+    parser — see src/parsers/cal.py), as opposed to unresolved for a
+    different reason (e.g. a missing exchange rate for an otherwise-known
+    charged_amount). Lets callers give the two cases distinct messaging.
+    """
+
+    charged_amount = row["charged_amount"]
+    return charged_amount != charged_amount  # NaN != NaN
+
+
 def to_nis(row) -> float | None:
     """
     Converts a transaction's charged_amount to NIS. ILS-charged rows are
@@ -210,7 +223,7 @@ def to_nis(row) -> float | None:
     charged_currency = row["charged_currency"]
     charged_amount = row["charged_amount"]
 
-    if charged_amount != charged_amount:  # NaN != NaN
+    if is_pending(row):
         return None
 
     if charged_currency == "ILS":
