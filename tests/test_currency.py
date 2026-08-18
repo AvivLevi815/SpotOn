@@ -1,6 +1,10 @@
 import pytest
 
-from src.parsers.currency import currency_from_number_format, currency_from_symbol
+from src.parsers.currency import (
+    currency_from_number_format,
+    currency_from_symbol,
+    verify_ambiguous_symbol_rate,
+)
 
 
 @pytest.mark.parametrize("code", ["KRW", "JPY", "TWD", "HKD", "CNY", "NZD", "AUD", "PHP"])
@@ -36,6 +40,31 @@ def test_vnd_resolves_from_both_cal_and_isracard_styles():
     # conventions, both must resolve to VND.
     assert currency_from_number_format("[$VND] #,##0.00") == "VND"
     assert currency_from_symbol("₫") == "VND"
+
+
+def test_verify_ambiguous_symbol_rate_accepts_real_jpy_transactions():
+    # Real isracard/2026/04.xlsx rows (BIC CAMERA, ENET, ...): all imply
+    # ~0.02 ILS/unit, matching JPY's expected magnitude.
+    verify_ambiguous_symbol_rate("¥", original_amount=9097, charged_amount=182.46, charged_currency="ILS")
+    verify_ambiguous_symbol_rate("¥", original_amount=40660, charged_amount=835.69, charged_currency="ILS")
+
+
+def test_verify_ambiguous_symbol_rate_rejects_cny_magnitude():
+    # A rate matching CNY's real magnitude (~0.43 ILS/unit) under the "¥"
+    # symbol means it probably isn't actually JPY this time.
+    with pytest.raises(ValueError):
+        verify_ambiguous_symbol_rate("¥", original_amount=100, charged_amount=43.0, charged_currency="ILS")
+
+
+def test_verify_ambiguous_symbol_rate_ignores_non_ambiguous_symbols():
+    # "₪" isn't in AMBIGUOUS_SYMBOL_EXPECTED_RATE at all, so any rate is a no-op.
+    verify_ambiguous_symbol_rate("₪", original_amount=100, charged_amount=43.0, charged_currency="ILS")
+
+
+def test_verify_ambiguous_symbol_rate_skips_when_not_charged_in_ils():
+    # Without an ILS leg the ratio isn't a directly comparable rate, so it
+    # can't be checked — must not raise.
+    verify_ambiguous_symbol_rate("¥", original_amount=100, charged_amount=43.0, charged_currency="USD")
 
 
 @pytest.mark.parametrize("ambiguous_symbol", ["NT$", "HK$", "A$"])
