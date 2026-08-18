@@ -3,7 +3,7 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
-from src.parsers.currency import currency_from_symbol, verify_ambiguous_symbol_rate
+from src.parsers.currency import currency_from_symbol, resolve_yen_symbol
 
 _DATE_FORMAT = "%d.%m.%y"
 
@@ -69,17 +69,17 @@ def _parse_data_row(row) -> dict:
     charged_amount_cell, charged_currency_cell = row[4], row[5]
 
     original_amount = float(original_amount_cell.value)
-    original_currency = currency_from_symbol(original_currency_cell.value)
     charged_amount = float(charged_amount_cell.value)
     charged_currency = currency_from_symbol(charged_currency_cell.value)
 
-    # Some symbols (e.g. "¥") were resolved despite being nominally
-    # ambiguous, based on real evidence at the time — re-verify every row
-    # against the issuer's own implied rate rather than trusting that
-    # resolution blindly forever.
-    verify_ambiguous_symbol_rate(
-        _cell_text(original_currency_cell).strip(), original_amount, charged_amount, charged_currency,
-    )
+    # "¥" is genuinely ambiguous between JPY and CNY (real statements have
+    # used it for both) and can't be resolved by a static symbol lookup —
+    # it's disambiguated per-row from the issuer's own implied rate instead.
+    original_symbol = _cell_text(original_currency_cell).strip()
+    if original_symbol == "¥":
+        original_currency = resolve_yen_symbol(original_amount, charged_amount, charged_currency)
+    else:
+        original_currency = currency_from_symbol(original_symbol)
 
     return {
         "date": _parse_date(date_cell.value),

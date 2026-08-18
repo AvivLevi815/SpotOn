@@ -70,11 +70,12 @@ def test_totals_and_footer_rows_excluded(make_isracard_workbook):
     assert records[0]["business_name"] == "HOTEL"
 
 
-def test_yen_symbol_with_cny_magnitude_rate_raises(make_isracard_workbook):
-    # "¥" resolves to JPY, but a rate matching CNY's real magnitude
-    # (~0.43 ILS/unit, not JPY's ~0.02) means this row probably isn't
-    # actually JPY — must raise end-to-end, not just in the isolated
-    # currency-module unit test.
+def test_yen_symbol_with_cny_magnitude_rate_resolves_to_cny(make_isracard_workbook):
+    # "¥" is genuinely ambiguous between JPY and CNY. A rate matching
+    # CNY's real magnitude (~0.43 ILS/unit, not JPY's ~0.02) means this
+    # row is a real Chinese Yuan transaction — a reported real ingestion
+    # case, not a hypothetical — and must resolve accordingly end-to-end,
+    # not just in the isolated currency-module unit test.
     path = make_isracard_workbook([
         {
             "date": "16.11.25",
@@ -82,6 +83,28 @@ def test_yen_symbol_with_cny_magnitude_rate_raises(make_isracard_workbook):
             "original_amount": 100.0,
             "original_currency": "¥",
             "charged_amount": 43.0,
+            "charged_currency": "₪",
+        }
+    ])
+
+    records = isracard.parse(path)
+
+    assert len(records) == 1
+    assert records[0]["original_currency"] == "CNY"
+
+
+def test_yen_symbol_with_unresolvable_rate_raises(make_isracard_workbook):
+    # A "¥" rate matching neither JPY's nor CNY's expected magnitude
+    # can't be resolved from the data available and must raise rather
+    # than guessing, end-to-end. 0.1 ILS/unit sits in the gap between
+    # JPY's band (up to ~0.06) and CNY's band (from ~0.143).
+    path = make_isracard_workbook([
+        {
+            "date": "16.11.25",
+            "business_name": "SOME STORE",
+            "original_amount": 100.0,
+            "original_currency": "¥",
+            "charged_amount": 10.0,
             "charged_currency": "₪",
         }
     ])
