@@ -22,12 +22,16 @@ SYMBOL_TO_CURRENCY = {
     "HKD": "HKD",
     "CNY": "CNY",
     "NZD": "NZD",
-    # Won's symbol is unambiguous. Deliberately NOT adding "¥" (shared by
-    # JPY and CNY) or a "$"-prefixed form for TWD/HKD (ambiguous with
-    # USD) without a real sample file to confirm which currency a given
+    "AUD": "AUD",
+    "PHP": "PHP",
+    # Won's and peso's symbols are unambiguous. Deliberately NOT adding
+    # "¥" (shared by JPY and CNY), a "$"-prefixed form for TWD/HKD, or
+    # plain "$" for AUD (all ambiguous with USD, already mapped to "$")
+    # without a real sample file to confirm which currency a given
     # statement actually means — guessing wrong there would silently
     # misclassify a transaction rather than fail loudly.
     "₩": "KRW",
+    "₱": "PHP",
 }
 
 _NUMBER_FORMAT_TOKEN_RE = re.compile(r"\[\$([^\]-]+)\]")
