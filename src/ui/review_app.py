@@ -271,6 +271,26 @@ def _render_add_phase_form(phases_list):
                 start_date=start, end_date=end,
             )
             phases.save_phases(phases_list + [new_phase], DB_DIR)
+
+            # Each transaction row's phase selectbox (key f"phase_{id}")
+            # persists its selection across reruns independently of the
+            # freshly recomputed phase_id it's given as `index=` — adding
+            # a phase changes some rows' recomputed phase_id without the
+            # widget's own remembered value following along. Left alone,
+            # _render_transaction_rows would then see the widget's stale
+            # value differ from the new phase_id, wrongly read that as
+            # the user manually clearing the phase, and silently write a
+            # (0, 0) "explicitly unassigned" override — corrupting
+            # exactly the rows this new phase was meant to cover, and
+            # requiring a full page reload (which wipes session_state) to
+            # even notice the phase had changed. Deleting these widget
+            # keys forces every row to reinitialize from the recomputed
+            # value on the next rerun, so the new phase is reflected
+            # immediately and correctly.
+            for key in list(st.session_state.keys()):
+                if key.startswith("phase_") and key.rsplit("_", 1)[-1].isdigit():
+                    del st.session_state[key]
+
             # Stashed in session_state and shown after the rerun (rather
             # than inline here) so the success dialog survives the rerun
             # that clear_on_submit triggers to reset the form's fields.

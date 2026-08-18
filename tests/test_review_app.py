@@ -194,3 +194,56 @@ def test_add_phase_form_persists_and_triggers_confirmation(seeded_db, monkeypatc
     # click-outside-to-close behavior, and the form's clear_on_submit
     # field reset (implemented frontend-side) aren't verifiable here.
     assert "phase_added_details" not in at.session_state
+
+
+def test_adding_a_phase_reflects_immediately_without_a_page_reload(tmp_path, monkeypatch):
+    # Regression test: adding a phase used to leave a covered but
+    # already-rendered transaction row's phase selectbox holding its old
+    # (pre-phase) session_state value. On the next render its stale value
+    # no longer matched the freshly recomputed phase_id, which
+    # _render_transaction_rows misread as the user manually clearing the
+    # phase — silently writing a (0, 0) "unassigned" override onto the
+    # very row the new phase was meant to cover, and requiring a full
+    # browser reload (which wipes session_state) to see the real state.
+    transactions_df = pd.DataFrame([{
+        "project_id": 0, "phase_id": 0, "phase_confidence": 0.0, "transaction_id": 1,
+        "date": datetime(2026, 3, 10), "original_amount": 100.0, "original_currency": "ILS",
+        "charged_amount": 100.0, "charged_currency": "ILS", "business_name": "STORE A",
+        "is_cash": False, "import_id": 1, "credit_card_enum": 0, "source_row_number": 1,
+    }], columns=TRANSACTION_COLUMNS)
+    imports_df = pd.DataFrame([{
+        "import_id": 1, "provider_id": 0, "statement_period": "2026-03",
+        "raw_file": "cal/2026/03.xlsx", "imported_at": "2026-03-01T00:00:00",
+        "status": "valid", "error_message": pd.NA, "superseded_by": pd.NA, "deleted_at": pd.NA,
+    }], columns=IMPORT_COLUMNS)
+
+    db_dir = tmp_path / "db"
+    storage.save(transactions_df, imports_df, db_dir)
+    phases.save_projects([
+        phases.Project(project_id=1, name="2026 Trip", start_date=date(2026, 1, 1), end_date=date(2026, 12, 31)),
+    ], db_dir)
+    phases.save_phases([], db_dir)
+
+    monkeypatch.setenv("SPOTON_DB_DIR", str(db_dir))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    # STORE A's row selectbox renders once here, unassigned, before
+    # Vietnam exists — this is what seeds the stale widget state.
+    assert not at.exception
+
+    at.text_input(key="new_phase_name").set_value("Vietnam")
+    at.selectbox(key="new_phase_project_id").set_value(1)
+    at.date_input(key="new_phase_start").set_value(date(2026, 3, 1))
+    at.date_input(key="new_phase_end").set_value(date(2026, 3, 20))
+
+    submit = next(b for b in at.button if b.label == "Add phase")
+    submit.click().run()
+
+    assert not at.exception
+    # No phantom override was written for STORE A.
+    assert phases.load_overrides(db_dir) == {}
+    # The transaction shows as Vietnam-assigned immediately, in the same
+    # rerun that added the phase — no extra interaction or reload needed.
+    assert at.metric[0].value == "100.00 NIS"

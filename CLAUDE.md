@@ -51,3 +51,4 @@ There is no CLI/bulk ingestion path — `ingestAll.ingest(files=[...])` always t
 - `docs/decisions/2026-08-16` — phase override mechanism, project/phase moving from hardcoded to data-backed config.
 - `docs/decisions/2026-08-17` — hard deletion of transactions on file removal, the reintroduced (narrower) `archive/`, why removal is active-imports-only.
 - `docs/decisions/2026-08-18` — why phase date-range matching is recomputed on every load instead of trusting the value stamped at ingestion.
+- `docs/decisions/2026-08-19` — a stale per-row Streamlit widget key was turning "add a phase" into a silent data-corrupting bug, not just a refresh problem; general lesson on `key`-bound widget state going stale when the "correct" value changes for reasons other than that widget being touched.
