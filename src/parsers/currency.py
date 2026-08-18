@@ -24,14 +24,18 @@ SYMBOL_TO_CURRENCY = {
     "NZD": "NZD",
     "AUD": "AUD",
     "PHP": "PHP",
-    # Won's and peso's symbols are unambiguous. Deliberately NOT adding
-    # "¥" (shared by JPY and CNY), a "$"-prefixed form for TWD/HKD, or
-    # plain "$" for AUD (all ambiguous with USD, already mapped to "$")
-    # without a real sample file to confirm which currency a given
-    # statement actually means — guessing wrong there would silently
-    # misclassify a transaction rather than fail loudly.
+    # Won's and peso's symbols are unambiguous. "¥" is nominally shared by
+    # JPY and CNY, but a real Isracard statement (isracard/2026/04.xlsx)
+    # used it for transactions at BIC CAMERA and ENET — both Japan-only
+    # merchants (BIC CAMERA has no stores outside Japan; ENET is a
+    # Japan-specific pocket-wifi rental service) — so this is confirmed
+    # from real evidence, not a guess. Deliberately still NOT adding a
+    # "$"-prefixed form for TWD/HKD, or plain "$" for AUD (all ambiguous
+    # with USD, already mapped to "$") without a real sample file to
+    # confirm which currency a given statement means.
     "₩": "KRW",
     "₱": "PHP",
+    "¥": "JPY",
 }
 
 _NUMBER_FORMAT_TOKEN_RE = re.compile(r"\[\$([^\]-]+)\]")

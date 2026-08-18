@@ -16,6 +16,13 @@ def test_peso_symbol_resolves_from_isracard_style_column():
     assert currency_from_symbol("₱") == "PHP"
 
 
+def test_yen_symbol_resolves_to_jpy():
+    # Confirmed from a real Isracard statement (isracard/2026/04.xlsx):
+    # "¥" was used for BIC CAMERA and ENET, both Japan-only merchants —
+    # real evidence, not a guess, despite ¥ nominally being shared with CNY.
+    assert currency_from_symbol("¥") == "JPY"
+
+
 @pytest.mark.parametrize(("token", "expected"), [("€", "EUR"), ("AED", "AED")])
 def test_euro_and_uae_dirham_were_already_supported(token, expected):
     # Explicitly requested again; confirms these predate this change
@@ -31,11 +38,11 @@ def test_vnd_resolves_from_both_cal_and_isracard_styles():
     assert currency_from_symbol("₫") == "VND"
 
 
-@pytest.mark.parametrize("ambiguous_symbol", ["¥", "NT$", "HK$", "A$"])
+@pytest.mark.parametrize("ambiguous_symbol", ["NT$", "HK$", "A$"])
 def test_ambiguous_symbols_are_not_guessed(ambiguous_symbol):
-    # ¥ is shared by JPY and CNY; NT$/HK$/A$ overlap with USD's plain "$"
-    # — none of these are mapped without a real sample file confirming
-    # which currency a given statement actually means, so they must fail
-    # loudly rather than silently resolve to a guess.
+    # NT$/HK$/A$ overlap with USD's plain "$" — none of these are mapped
+    # without a real sample file confirming which currency a given
+    # statement actually means, so they must fail loudly rather than
+    # silently resolve to a guess.
     with pytest.raises(ValueError):
         currency_from_symbol(ambiguous_symbol)
