@@ -88,7 +88,14 @@ def _render_summary(effective_df, phases_list):
         cols[0].markdown(f'<span style="color:{color};">●</span>', unsafe_allow_html=True)
         cols[1].write(phase_stat["name"])
         cols[2].write(f"{phase_stat['start_date'].isoformat()} – {phase_stat['end_date'].isoformat()}")
-        cols[3].write(f"{phase_stat['total_nis']:,.2f} NIS")
+        total_label = f"{phase_stat['total_nis']:,.2f} NIS"
+        if phase_stat["excluded_count"]:
+            # Without this, a phase whose total looks "too low" gives no
+            # visible clue that transactions are being silently dropped
+            # for lacking a resolvable exchange rate — the grand-total
+            # caption above only reports this in aggregate, not per phase.
+            total_label += f" ⚠️ {phase_stat['excluded_count']} unresolved"
+        cols[3].write(total_label)
 
 
 MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
