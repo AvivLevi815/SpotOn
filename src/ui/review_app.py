@@ -82,7 +82,8 @@ def _render_summary(effective_df, phases_list):
         return
 
     st.markdown("**By phase**")
-    for phase_stat in summary["phases"]:
+    sorted_phases = sorted(summary["phases"], key=lambda p: p["start_date"], reverse=True)
+    for phase_stat in sorted_phases:
         cols = st.columns([0.3, 3, 3, 2])
         color = _phase_color(phase_stat["phase_id"], phases_list)
         cols[0].markdown(f'<span style="color:{color};">●</span>', unsafe_allow_html=True)

@@ -71,6 +71,21 @@ def test_override_unassigns_despite_in_range_date():
 
 # -- apply_overrides: display-time overlay ------------------------------
 
+def test_apply_overrides_handles_no_transactions():
+    # A fresh install has phases (ensure_seeded creates a default one)
+    # before any statement has ever been uploaded, so this must not
+    # crash on an empty transactions_df — pandas' .apply(axis=1) can't
+    # infer a return shape from zero rows.
+    transactions_df = pd.DataFrame(columns=["transaction_id", "import_id", "source_row_number", "project_id", "phase_id", "date"])
+    imports_df = pd.DataFrame(columns=["import_id", "provider_id", "statement_period"])
+    phases_list = [_phase_config().phases[0]]
+
+    result = phases.apply_overrides(transactions_df, imports_df, overrides={}, phases_list=phases_list)
+
+    assert result.empty
+    assert "is_overridden" in result.columns
+
+
 def test_apply_overrides_prefers_override_over_recomputed_date_match():
     transactions_df = pd.DataFrame([
         {"transaction_id": 1, "import_id": 1, "source_row_number": 5, "project_id": 1, "phase_id": 1, "date": datetime(2026, 2, 1)},

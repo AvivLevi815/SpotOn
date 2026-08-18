@@ -292,6 +292,15 @@ def apply_overrides(
         how="left",
     )
 
+    if merged.empty:
+        # merged.apply(axis=1) can't infer a return shape from zero rows
+        # and raises rather than producing an empty result — hit on a
+        # fresh install (ensure_seeded() creates a default phase before
+        # any statement has ever been uploaded, so this path runs before
+        # any real data exists), not just a hypothetical.
+        merged["is_overridden"] = pd.Series(dtype=bool)
+        return merged.drop(columns=["provider_id", "statement_period"])
+
     def _resolve(row) -> pd.Series:
         key = (row["provider_id"], row["statement_period"], row["source_row_number"])
         override = overrides.get(key)
