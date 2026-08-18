@@ -1,0 +1,16 @@
+Decision Log — 2026-08-20
+
+A Blank CAL charged-amount Cell Meant Two Different Things, Both Handled as "0"
+
+Symptom reported: sums for transactions charged in Australian Dollars were always 0.
+
+Investigation traced this to two real Australia-phase transactions (FLIXBUS AUSTRALIA, JETSTAR AIRWAYS, cal/2026/09.xlsx) with `charged_amount = 0.0` despite a genuine nonzero `original_amount` in AUD. The CAL parser's `_parse_data_row()` defaulted `charged_amount` to `0.0` whenever the charged-amount cell was blank, on the theory (per its original comment) that this only happened for bank/membership-fee rows with nothing to convert. Inspecting the raw file showed the cell was blank for a second, different reason: CAL's own remarks column ("הערות") explicitly says "עסקה בקליטה" / "הסכום לא סופי" ("transaction in processing" / "amount not final") — a foreign-currency purchase CAL hasn't finished settling yet, where the true ILS charge is genuinely unknown, not zero, because it depends on a conversion CAL hasn't locked in.
+
+Checking every CAL file confirmed the two cases are reliably distinguishable by the same remarks column: the recurring Bank Hapoalim card-fee row ("דמי כרטיס בנק הפועלים מסטר") always has a blank remarks cell and its original_amount is already in ILS; the pending-settlement rows always have a non-empty remarks cell. This also surfaced that the fee-row case itself was handled wrong too — `charged_amount` defaulted to `0.0` there as well, silently dropping ~22 ILS every month (about 9 statements' worth, ~200 ILS total) from whichever phase each fee's date fell into, invisibly, for as long as this parser has existed.
+
+Decision: `_parse_data_row()` now branches on the remarks cell when the charged-amount cell is blank — a non-empty remarks value means charged_amount is genuinely unknown, encoded as NaN; an empty one (confirmed only on the real domestic-fee row) means CAL charged exactly the original amount, so charged_amount defaults to original_amount instead of 0.0.
+
+Consequences:
+- `fx.to_nis()` now treats a NaN `charged_amount` as unresolved (returns `None`), the same outcome as a missing exchange rate — surfaced in every report's excluded/unresolved count instead of silently contributing 0.
+- `src/db/validation.py`'s `_is_finite_number` check on `charged_amount` was relaxed to allow NaN specifically (a new `_is_number_or_nan`), since it's now a deliberate, meaningful value there — `original_amount` keeps the strict check unchanged, since a merchant amount is always known at purchase time and has no equivalent "pending" case.
+- Every currently-active CAL import was re-ingested to apply the corrected amounts to already-stored data, not just future ingests.

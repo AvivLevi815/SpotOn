@@ -39,9 +39,23 @@ def test_non_numeric_original_amount_raises():
         validate_parsed_rows([_valid_row(original_amount="10")])
 
 
-def test_nan_charged_amount_raises():
+def test_nan_charged_amount_is_allowed():
+    # NaN is the CAL parser's deliberate marker for "not settled yet"
+    # (see src/parsers/cal.py) — a genuinely unknown charged amount, not
+    # invalid data, so this must not raise.
+    validate_parsed_rows([_valid_row(charged_amount=float("nan"))])
+
+
+def test_non_numeric_charged_amount_raises():
     with pytest.raises(TransactionValidationError):
-        validate_parsed_rows([_valid_row(charged_amount=float("nan"))])
+        validate_parsed_rows([_valid_row(charged_amount="10")])
+
+
+def test_nan_original_amount_still_raises():
+    # Unlike charged_amount, original_amount has no "not settled yet"
+    # case — a merchant amount is always known at purchase time.
+    with pytest.raises(TransactionValidationError):
+        validate_parsed_rows([_valid_row(original_amount=float("nan"))])
 
 
 def test_empty_original_currency_raises():

@@ -59,19 +59,35 @@ def _is_data_row(row) -> bool:
 
 def _parse_data_row(row) -> dict:
     date_cell, business_cell, original_cell, charged_cell = row[0], row[1], row[2], row[3]
+    note_cell = row[6] if len(row) > 6 else None
 
     original_amount = float(original_cell.value)
     original_currency = currency_from_number_format(original_cell.number_format)
 
-    if charged_cell.value is None:
-        # Bank/membership fee rows have no charged-amount cell to read a
-        # currency format from; falling back to the original currency is
-        # the most defensible choice with no other signal available.
-        charged_amount = 0.0
-        charged_currency = original_currency
-    else:
+    if charged_cell.value is not None:
         charged_amount = float(charged_cell.value)
         charged_currency = currency_from_number_format(charged_cell.number_format)
+    elif note_cell is not None and note_cell.value:
+        # CAL leaves the charged-amount cell blank for a transaction it
+        # hasn't finished settling yet — its own remarks column says so
+        # (e.g. "עסקה בקליטה" / "הסכום לא סופי", "transaction in
+        # processing" / "amount not final"), confirmed on real foreign-
+        # currency purchases (FLIXBUS/JETSTAR AUSTRALIA, cal/2026/09.xlsx)
+        # whose final ILS charge depends on a conversion CAL hasn't
+        # locked in yet. The true charged amount is genuinely unknown,
+        # not zero — NaN flows through fx.to_nis() as unresolved, the
+        # same as a missing exchange rate, instead of silently
+        # contributing 0 to every total this transaction is part of.
+        charged_amount = float("nan")
+        charged_currency = original_currency
+    else:
+        # A blank charged-amount cell with no remarks — confirmed on a
+        # real recurring Bank Hapoalim card-fee row (דמי כרטיס), always
+        # ILS, never accompanied by a note — means CAL charged exactly
+        # the original amount with no separate conversion step worth
+        # showing, not a zero charge.
+        charged_amount = original_amount
+        charged_currency = original_currency
 
     return {
         "date": date_cell.value,

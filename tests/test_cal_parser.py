@@ -97,7 +97,12 @@ def test_multi_table_with_foreign_currency_section(make_cal_workbook):
     assert usd_row["charged_currency"] == "USD"
 
 
-def test_missing_charged_amount_defaults_to_zero(make_cal_workbook):
+def test_missing_charged_amount_with_no_note_defaults_to_original(make_cal_workbook):
+    # Real recurring Bank Hapoalim card-fee row (cal/2026/*.xlsx, every
+    # month): the charged-amount cell is blank with no remarks, because
+    # it's a domestic ILS fee with no separate conversion step to show —
+    # not a zero charge. Defaulting to 0 silently dropped ~22 ILS/month
+    # from every phase's total.
     path = make_cal_workbook([
         {
             "rows": [
@@ -116,8 +121,39 @@ def test_missing_charged_amount_defaults_to_zero(make_cal_workbook):
     records = cal.parse(path)
 
     assert len(records) == 1
-    assert records[0]["charged_amount"] == 0.0
+    assert records[0]["charged_amount"] == 22.29
     assert records[0]["charged_currency"] == "ILS"
+
+
+def test_missing_charged_amount_with_pending_note_is_unresolved(make_cal_workbook):
+    # Real pending foreign-currency purchases (cal/2026/09.xlsx, FLIXBUS/
+    # JETSTAR AUSTRALIA): the charged-amount cell is blank because CAL
+    # hasn't finished settling the transaction yet, and says so in its
+    # own remarks column ("עסקה בקליטה" / "הסכום לא סופי" — "transaction
+    # in processing" / "amount not final"). The true charged amount is
+    # unknown, not zero — it must come out NaN so fx.to_nis() treats it
+    # as unresolved rather than silently contributing 0 to every total.
+    path = make_cal_workbook([
+        {
+            "rows": [
+                {
+                    "date": datetime(2026, 8, 17),
+                    "business_name": "FLIXBUS AUSTRALIA PTY Sydney AUS",
+                    "original_amount": 66.96,
+                    "original_format": "[$AUD] #,##0.00",
+                    "charged_amount": None,
+                    "note": "עסקה בקליטה\nהסכום לא סופי",
+                },
+            ]
+        }
+    ])
+
+    records = cal.parse(path)
+
+    assert len(records) == 1
+    charged_amount = records[0]["charged_amount"]
+    assert charged_amount != charged_amount  # NaN
+    assert records[0]["charged_currency"] == "AUD"
 
 
 def test_footer_and_separator_rows_excluded(make_cal_workbook):

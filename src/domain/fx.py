@@ -200,11 +200,18 @@ def to_nis(row) -> float | None:
     rate for the charged currency on the transaction's date — this is
     what the card issuer actually charged, not a reconstruction from
     original_currency. Returns None (unresolved) if no rate is available,
-    rather than guessing or mixing currencies.
+    rather than guessing or mixing currencies. Also returns None if
+    charged_amount itself is NaN — the CAL parser uses that for
+    transactions its own statement marks as still settling, where the
+    true charged amount isn't known yet (see src/parsers/cal.py), as
+    opposed to a genuine zero charge.
     """
 
     charged_currency = row["charged_currency"]
     charged_amount = row["charged_amount"]
+
+    if charged_amount != charged_amount:  # NaN != NaN
+        return None
 
     if charged_currency == "ILS":
         return float(charged_amount)
