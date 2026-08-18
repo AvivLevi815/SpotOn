@@ -1,4 +1,3 @@
-import datetime as dt
 import os
 import sys
 from pathlib import Path
@@ -12,6 +11,7 @@ import streamlit as st
 
 from src.db import storage
 from src.pipelines import ingestAll
+from src.ui import widgets
 
 # Overridable via SPOTON_*_DIR so tests can point these at an isolated
 # tmp_path instead of the real local data/db/archive.
@@ -82,10 +82,11 @@ def main():
             st.image(str(PROVIDER_LOGOS[provider]), width=60)
             st.caption(f"({PROVIDER_LABELS[provider]})")
 
-        month_date = st.date_input("Statement month (pick any day in the target month)", value=dt.date.today())
-        uploaded_file = st.file_uploader("Statement file", type=["xlsx", "xls"])
+        year, month = widgets.select_year_month("upload_month")
+        uploaded_file = st.file_uploader(
+            "Statement file", type=["xlsx", "xls"], key=widgets.uploader_key("upload_file"),
+        )
 
-    year, month = month_date.year, month_date.month
     statement_period = f"{year}-{month:02d}"
     target_path = _target_path(provider, year, month)
 
@@ -111,16 +112,7 @@ def main():
 
     confirm_clicked = st.button("Confirm upload", type="primary", disabled=uploaded_file is None)
     if confirm_clicked:
-        with st.status("Uploading and ingesting...", state="running") as status:
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            target_path.write_bytes(uploaded_file.getvalue())
-
-            result = ingestAll.ingest(files=[target_path], db_dir=DB_DIR, raw_dir=RAW_DIR)[0]
-
-            if result.error:
-                status.update(label=f"Ingestion failed: {result.error}", state="error")
-            else:
-                status.update(label=f"Ingested {target_path.name} successfully.", state="complete")
+        widgets.do_upload(target_path, uploaded_file, DB_DIR, RAW_DIR, "upload_file")
 
 
 main()

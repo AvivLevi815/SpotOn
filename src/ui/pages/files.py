@@ -1,7 +1,5 @@
 import os
 import sys
-import time
-from datetime import date
 from pathlib import Path
 
 # Streamlit executes each page under pages/ as its own top-level script run
@@ -14,6 +12,7 @@ import streamlit as st
 
 from src.db import storage
 from src.pipelines import ingestAll
+from src.ui import widgets
 
 # Overridable via SPOTON_*_DIR so tests can point these at an isolated
 # tmp_path instead of the real local data/db/archive.
@@ -52,32 +51,8 @@ def _active_imports_by_provider(provider_id: int) -> pd.DataFrame:
     return active.sort_values("statement_period", ascending=False)
 
 
-def _do_upload(provider: str, year: int, month: int, uploaded_file) -> None:
-    """
-    Writes the uploaded bytes to the standard data/raw path and ingests
-    just that one file, showing a spinner while it runs and a green
-    checkmark on success. Only on success does it pause briefly and then
-    rerun — a rerun resets popover-open state, so this is what actually
-    closes the "+ Add"/"Replace" popover; on failure it stays open so the
-    error and the file picker remain visible for a retry.
-    """
-
-    target_path = RAW_DIR / provider / str(year) / f"{month:02d}.xlsx"
-
-    with st.status("Uploading and ingesting...", state="running") as status:
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        target_path.write_bytes(uploaded_file.getvalue())
-
-        result = ingestAll.ingest(files=[target_path], db_dir=DB_DIR, raw_dir=RAW_DIR)[0]
-
-        if result.error:
-            status.update(label=f"Ingestion failed: {result.error}", state="error")
-            return
-
-        status.update(label=f"Ingested {target_path.name} successfully.", state="complete")
-
-    time.sleep(1)
-    st.rerun()
+def _target_path(provider: str, year: int, month: int) -> Path:
+    return RAW_DIR / provider / str(year) / f"{month:02d}.xlsx"
 
 
 @st.dialog("Remove this file?")
@@ -105,17 +80,18 @@ def _render_add_card(provider: str) -> None:
         st.caption("Upload a new month")
 
         with st.popover("➕ Upload", use_container_width=True):
-            month_date = st.date_input(
-                "Statement month (pick any day in the target month)",
-                value=date.today(), key=f"add_month_{provider}",
+            year, month = widgets.select_year_month(f"add_month_{provider}")
+            uploader_base = f"add_file_{provider}"
+            uploaded_file = st.file_uploader(
+                "File", type=["xlsx", "xls"], key=widgets.uploader_key(uploader_base),
             )
-            uploaded_file = st.file_uploader("File", type=["xlsx", "xls"], key=f"add_file_{provider}")
 
             if st.button(
                 "Confirm upload", key=f"add_confirm_{provider}",
                 disabled=uploaded_file is None, type="primary",
             ):
-                _do_upload(provider, month_date.year, month_date.month, uploaded_file)
+                target_path = _target_path(provider, year, month)
+                widgets.do_upload(target_path, uploaded_file, DB_DIR, RAW_DIR, uploader_base)
 
 
 def _render_file_card(provider: str, row) -> None:
@@ -129,15 +105,17 @@ def _render_file_card(provider: str, row) -> None:
         with col1:
             with st.popover("➕ Replace", use_container_width=True):
                 st.write(f"Replace the {_period_label(row['statement_period'])} statement")
+                uploader_base = f"replace_file_{row['import_id']}"
                 uploaded_file = st.file_uploader(
-                    "File", type=["xlsx", "xls"], key=f"replace_file_{row['import_id']}",
+                    "File", type=["xlsx", "xls"], key=widgets.uploader_key(uploader_base),
                 )
                 if st.button(
                     "Confirm upload", key=f"replace_confirm_{row['import_id']}",
                     disabled=uploaded_file is None, type="primary",
                 ):
                     year, month = row["statement_period"].split("-")
-                    _do_upload(provider, int(year), int(month), uploaded_file)
+                    target_path = _target_path(provider, int(year), int(month))
+                    widgets.do_upload(target_path, uploaded_file, DB_DIR, RAW_DIR, uploader_base)
 
         with col2:
             if st.button("✕ Remove", key=f"remove_{row['import_id']}", use_container_width=True):

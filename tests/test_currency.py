@@ -3,7 +3,7 @@ import pytest
 from src.parsers.currency import currency_from_number_format, currency_from_symbol
 
 
-@pytest.mark.parametrize("code", ["KRW", "JPY", "TWD", "HKD", "CNY"])
+@pytest.mark.parametrize("code", ["KRW", "JPY", "TWD", "HKD", "CNY", "NZD"])
 def test_new_currencies_resolve_from_cal_style_bracket_code(code):
     assert currency_from_number_format(f"[${code}] #,##0.00") == code
 

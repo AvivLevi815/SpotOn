@@ -21,6 +21,7 @@ SYMBOL_TO_CURRENCY = {
     "TWD": "TWD",
     "HKD": "HKD",
     "CNY": "CNY",
+    "NZD": "NZD",
     # Won's symbol is unambiguous. Deliberately NOT adding "¥" (shared by
     # JPY and CNY) or a "$"-prefixed form for TWD/HKD (ambiguous with
     # USD) without a real sample file to confirm which currency a given
