@@ -62,6 +62,11 @@ def test_saving_updates_the_phase(seeded_db):
     updated = phases.load_phases(seeded_db)[0]
     assert updated.name == "Thailand Trip"
     assert updated.end_date == date(2026, 3, 5)
+    # Shown after the rerun that clear-and-refresh triggers, not lost to
+    # it — a bare st.success() called right before st.rerun() in the same
+    # run never reaches the browser.
+    assert any("'Thailand Trip' updated." in s.value for s in at.success)
+    assert "phase_edited_message" not in at.session_state
 
 
 def test_start_after_end_is_rejected(seeded_db):

@@ -21,6 +21,14 @@ DB_DIR = Path(os.environ.get("SPOTON_DB_DIR", str(ingestAll.DB_DIR)))
 def main():
     st.title("Edit Phases")
 
+    # Stashed in session_state and shown after the rerun that follows a
+    # successful save (rather than inline right before it), since
+    # st.success() called immediately before st.rerun() in the same run
+    # never actually reaches the browser — the rerun aborts that render
+    # pass first. Popped so it only shows once, not on every later rerun.
+    if "phase_edited_message" in st.session_state:
+        st.success(st.session_state.pop("phase_edited_message"))
+
     phases.ensure_seeded(DB_DIR)
     phases_list = phases.load_phases(DB_DIR)
     projects = phases.load_projects(DB_DIR)
@@ -78,7 +86,7 @@ def main():
                 # silently overwrite it — see docs/decisions/2026-08-19.
                 widgets.clear_phase_row_widget_state()
 
-            st.success(f"'{name}' updated.")
+            st.session_state["phase_edited_message"] = f"'{name}' updated."
             st.rerun()
 
 
