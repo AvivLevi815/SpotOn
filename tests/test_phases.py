@@ -71,27 +71,65 @@ def test_override_unassigns_despite_in_range_date():
 
 # -- apply_overrides: display-time overlay ------------------------------
 
-def test_apply_overrides_overlays_without_recomputing_date_logic():
+def test_apply_overrides_prefers_override_over_recomputed_date_match():
     transactions_df = pd.DataFrame([
-        {"transaction_id": 1, "import_id": 1, "source_row_number": 5, "project_id": 1, "phase_id": 1},
-        {"transaction_id": 2, "import_id": 1, "source_row_number": 6, "project_id": 0, "phase_id": 0},
+        {"transaction_id": 1, "import_id": 1, "source_row_number": 5, "project_id": 1, "phase_id": 1, "date": datetime(2026, 2, 1)},
     ])
     imports_df = pd.DataFrame([
         {"import_id": 1, "provider_id": 0, "statement_period": "2026-02"},
     ])
-    # Row 1's stored phase_id is already 1 (Thailand); the override forces
-    # it to unassigned regardless, proving no date/rule logic is re-run.
+    # The row's date falls inside Thailand's range, but an explicit
+    # override to unassigned must still win.
     overrides = {(0, "2026-02", 5): (0, 0)}
+    phases_list = [_phase_config().phases[0]]
 
-    result = phases.apply_overrides(transactions_df, imports_df, overrides)
+    result = phases.apply_overrides(transactions_df, imports_df, overrides, phases_list)
 
     row1 = result.loc[result["transaction_id"] == 1].iloc[0]
     assert row1["phase_id"] == 0
     assert bool(row1["is_overridden"]) is True
 
-    row2 = result.loc[result["transaction_id"] == 2].iloc[0]
-    assert row2["phase_id"] == 0
-    assert bool(row2["is_overridden"]) is False
+
+def test_apply_overrides_recomputes_phase_from_current_phases_list_not_stored_value():
+    # Simulates a phase added AFTER this transaction was already ingested:
+    # the stored phase_id is still 0 (unassigned at ingestion time,
+    # because no such phase existed yet), and no override was ever
+    # created. The date now falls inside a newly-added phase's range, so
+    # the effective phase must reflect that immediately, without
+    # re-ingesting the statement or manually overriding every row.
+    transactions_df = pd.DataFrame([
+        {"transaction_id": 1, "import_id": 1, "source_row_number": 6, "project_id": 0, "phase_id": 0, "date": datetime(2026, 3, 10)},
+    ])
+    imports_df = pd.DataFrame([
+        {"import_id": 1, "provider_id": 0, "statement_period": "2026-03"},
+    ])
+    vietnam = phases.Phase(
+        phase_id=2, project_id=1, name="Vietnam",
+        start_date=date(2026, 3, 1), end_date=date(2026, 3, 20),
+    )
+
+    result = phases.apply_overrides(transactions_df, imports_df, overrides={}, phases_list=[vietnam])
+
+    row1 = result.iloc[0]
+    assert row1["project_id"] == 1
+    assert row1["phase_id"] == 2
+    assert bool(row1["is_overridden"]) is False
+
+
+def test_apply_overrides_leaves_out_of_range_rows_unassigned():
+    transactions_df = pd.DataFrame([
+        {"transaction_id": 1, "import_id": 1, "source_row_number": 6, "project_id": 1, "phase_id": 1, "date": datetime(2026, 4, 1)},
+    ])
+    imports_df = pd.DataFrame([
+        {"import_id": 1, "provider_id": 0, "statement_period": "2026-04"},
+    ])
+    phases_list = [_phase_config().phases[0]]
+
+    result = phases.apply_overrides(transactions_df, imports_df, overrides={}, phases_list=phases_list)
+
+    row1 = result.iloc[0]
+    assert row1["project_id"] == 0
+    assert row1["phase_id"] == 0
 
 
 # -- projects/phases save+load round trip -------------------------------

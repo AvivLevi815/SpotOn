@@ -70,8 +70,12 @@ def seeded_db(tmp_path, monkeypatch):
 
     phases.save_phases([
         phases.Phase(
+            # Narrow on purpose: transaction_id 5's date (May 2026) must be
+            # excluded via genuine date-range mismatch, not merely because
+            # its stored phase_id happens to be 0 — apply_overrides()
+            # recomputes phase membership from these dates on every load.
             phase_id=THAILAND_PHASE_ID, project_id=1, name="Thailand",
-            start_date=datetime(2026, 1, 1).date(), end_date=datetime(2026, 12, 31).date(),
+            start_date=datetime(2026, 1, 16).date(), end_date=datetime(2026, 2, 26).date(),
         ),
     ], db_dir)
 

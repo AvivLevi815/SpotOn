@@ -19,8 +19,9 @@ def phase_report(db_dir: Path, phase_id: int) -> dict:
     active_df = storage.load_active_transactions(db_dir)
     _, imports_df = storage.load(db_dir)
     overrides = phases.load_overrides(db_dir)
+    phases_list = phases.load_phases(db_dir)
 
-    effective_df = phases.apply_overrides(active_df, imports_df, overrides)
+    effective_df = phases.apply_overrides(active_df, imports_df, overrides, phases_list)
     phase_df = effective_df[effective_df["phase_id"] == phase_id]
 
     nis_values = phase_df.apply(fx.to_nis, axis=1)

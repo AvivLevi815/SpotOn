@@ -56,7 +56,7 @@ def _load_data(db_dir):
     phases_list = phases.load_phases(db_dir)
     overrides = phases.load_overrides(db_dir)
 
-    effective_df = phases.apply_overrides(active_df, imports_df, overrides)
+    effective_df = phases.apply_overrides(active_df, imports_df, overrides, phases_list)
     # apply_overrides drops provider_id/statement_period after using them
     # internally; the UI needs them again to write new overrides.
     effective_df = effective_df.merge(

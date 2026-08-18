@@ -56,8 +56,13 @@ def seeded_db(tmp_path):
     ], db_dir)
     phases.save_phases([
         phases.Phase(
+            # Narrow on purpose: STORE B (May 2026) and STORE C (Nov 2025)
+            # must be excluded via genuine date-range mismatch, not merely
+            # because their stored phase_id happens to be 0 —
+            # apply_overrides() recomputes phase membership from these
+            # dates on every load.
             phase_id=1, project_id=1, name="Thailand",
-            start_date=datetime(2026, 1, 1).date(), end_date=datetime(2026, 12, 31).date(),
+            start_date=datetime(2026, 1, 16).date(), end_date=datetime(2026, 2, 26).date(),
         ),
     ], db_dir)
 

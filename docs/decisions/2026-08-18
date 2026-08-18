@@ -1,0 +1,15 @@
+Decision Log — 2026-08-18
+
+Phase Date-Range Matching Is Recomputed on Every Load, Not Stamped Once
+
+Decision: `apply_overrides()` now recomputes each transaction's phase membership from the *current* `phases_list`'s date ranges whenever no override exists, instead of trusting the `project_id`/`phase_id` stamped onto the row by `assign_phase()` at ingestion time.
+
+Reason:
+A user added a new "Vietnam" phase after already ingesting statements covering that phase's date range, and expected every transaction in that range to be assigned to it immediately. It wasn't: `assign_phase()` only ever runs once, at ingestion, and its result is stored as a plain column in `transactions.csv`. The override table was already recomputed dynamically on every load (`apply_overrides()`), but the phase's own date-range matching was not — so a phase added (or an existing phase's dates edited) after the fact silently had no effect on already-ingested rows, with no error or indication anything was stale.
+
+This asymmetry — overrides are live, phase date ranges were not — was the actual bug. The fix makes both dynamic: `apply_overrides()` now takes `phases_list` and, for any row without an override, re-derives `project_id`/`phase_id` via the same `_match_phase_by_date()` logic `assign_phase()` uses, rather than reading the stored columns. An override still wins outright when present, unchanged from before.
+
+Consequences:
+- Adding a new phase (or widening/narrowing an existing one's dates) retroactively reclassifies every already-ingested, non-overridden transaction the next time the UI or a report loads — no re-ingestion, no bulk recompute step, no migration.
+- The `project_id`/`phase_id` columns stamped in `transactions.csv` at ingestion time are now only an initial default, not a value callers can trust directly — anything reading transaction phase for display or reporting must go through `apply_overrides()`, the same rule that already applied to overrides.
+- This also fixes the same staleness for editing an existing phase's date range, not just adding a new one — both are the same underlying issue.
