@@ -233,6 +233,25 @@ def test_add_phase_form_persists_and_triggers_confirmation(seeded_db, monkeypatc
     assert "phase_added_details" not in at.session_state
 
 
+def test_add_phase_form_rejects_start_after_end(seeded_db, monkeypatch):
+    monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.text_input(key="new_phase_name").set_value("Bad Phase")
+    at.selectbox(key="new_phase_project_id").set_value(1)
+    at.date_input(key="new_phase_start").set_value(date(2026, 3, 1))
+    at.date_input(key="new_phase_end").set_value(date(2026, 1, 1))
+
+    submit = next(b for b in at.button if b.label == "Add phase")
+    submit.click().run()
+
+    assert not at.exception
+    assert any("Start date must be on or before end date" in e.value for e in at.error)
+    assert not any(p.name == "Bad Phase" for p in phases.load_phases(seeded_db))
+
+
 def test_adding_a_phase_reflects_immediately_without_a_page_reload(tmp_path, monkeypatch):
     # Regression test: adding a phase used to leave a covered but
     # already-rendered transaction row's phase selectbox holding its old

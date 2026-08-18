@@ -13,7 +13,7 @@ source .venv/bin/activate                      # Python 3.14 venv; deps in requi
 
 python -m src.scripts.inspectRawData            # dump raw provider Excel structure (for building/debugging parsers)
 python -m src.reports.phase_report <phase_id>   # print a phase's spend report (any phase, not just Thailand)
-streamlit run src/ui/review_app.py              # the app: Home = per-phase totals/per-transaction review, Upload page = ingest/remove statements
+streamlit run src/ui/review_app.py              # the app: Home = per-phase totals/per-transaction review, Upload page = ingest/remove statements, Edit Phases page = rename/redate a phase
 
 pytest                                          # run full test suite
 pytest tests/test_fx.py                         # single test file
@@ -38,7 +38,7 @@ There is no CLI/bulk ingestion path — `ingestAll.ingest(files=[...])` always t
 
 **FX conversion** (`src/domain/fx.py`): a small hardcoded table of historical USD/ILS rates for the exact dates that occur in current data (fetched from ECB via frankfurter.dev, not a live-rate service). `to_nis()` converts `charged_amount` (what the card issuer actually charged), not `original_amount`. Lookup is exact `(currency, date)` match only — no interpolation/nearest-date fallback — so a missing rate returns `None` and is surfaced as "unresolved" rather than silently approximated or guessed.
 
-**Reports/UI** (`src/reports/`, `src/ui/`): `phase_summary.py` (all phases at once) and `phase_report.py` (one phase, parameterized by `phase_id`, with currency-breakdown detail) both operate purely on the canonical, override-applied DataFrame — no provider-specific logic. `src/ui/review_app.py` (Home page) is the read/write surface for phase corrections: editing a transaction's phase in the table calls `phases.upsert_override` (last write wins, no override history) and reruns; each phase row's expander calls `phase_report()` on demand. `src/ui/pages/upload.py` is the only way to get data into the system — see the Pipeline section above.
+**Reports/UI** (`src/reports/`, `src/ui/`): `phase_summary.py` (all phases at once) and `phase_report.py` (one phase, parameterized by `phase_id`, with currency-breakdown detail) both operate purely on the canonical, override-applied DataFrame — no provider-specific logic. `src/ui/review_app.py` (Home page) is the read/write surface for phase corrections: editing a transaction's phase in the table calls `phases.upsert_override` (last write wins, no override history) and reruns; each phase row's expander calls `phase_report()` on demand. `src/ui/pages/upload.py` is the only way to get data into the system — see the Pipeline section above. `src/ui/pages/edit_phases.py` lets a phase's name/project/dates be changed after the fact — since phase membership is recomputed from `phases_list` on every load (see `docs/decisions/2026-08-18`), a date change alone reallocates transactions with no re-ingestion needed, and rejects `start_date > end_date`. Both this page and the Home page's "Add a new phase" form call `widgets.clear_phase_row_widget_state()` after any save that can change a transaction's recomputed phase, to avoid a stale-widget-state bug — see `docs/decisions/2026-08-19`.
 
 ## Data layout (not committed to git)
 

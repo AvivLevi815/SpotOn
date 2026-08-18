@@ -12,6 +12,7 @@ from src.db import storage
 from src.domain import phases
 from src.pipelines import ingestAll
 from src.reports import phase_summary
+from src.ui import widgets
 
 # Overridable via SPOTON_DB_DIR so tests can point this at an isolated
 # tmp_path instead of the real local db/.
@@ -265,32 +266,16 @@ def _render_add_phase_form(phases_list):
         end = st.date_input("End date", key="new_phase_end")
         submitted = st.form_submit_button("Add phase")
 
-        if submitted and name:
+        if submitted and name and start > end:
+            st.error("Start date must be on or before end date.")
+        elif submitted and name:
             next_phase_id = max((p.phase_id for p in phases_list), default=0) + 1
             new_phase = phases.Phase(
                 phase_id=next_phase_id, project_id=project_id, name=name,
                 start_date=start, end_date=end,
             )
             phases.save_phases(phases_list + [new_phase], DB_DIR)
-
-            # Each transaction row's phase selectbox (key f"phase_{id}")
-            # persists its selection across reruns independently of the
-            # freshly recomputed phase_id it's given as `index=` — adding
-            # a phase changes some rows' recomputed phase_id without the
-            # widget's own remembered value following along. Left alone,
-            # _render_transaction_rows would then see the widget's stale
-            # value differ from the new phase_id, wrongly read that as
-            # the user manually clearing the phase, and silently write a
-            # (0, 0) "explicitly unassigned" override — corrupting
-            # exactly the rows this new phase was meant to cover, and
-            # requiring a full page reload (which wipes session_state) to
-            # even notice the phase had changed. Deleting these widget
-            # keys forces every row to reinitialize from the recomputed
-            # value on the next rerun, so the new phase is reflected
-            # immediately and correctly.
-            for key in list(st.session_state.keys()):
-                if key.startswith("phase_") and key.rsplit("_", 1)[-1].isdigit():
-                    del st.session_state[key]
+            widgets.clear_phase_row_widget_state()
 
             # Stashed in session_state and shown after the rerun (rather
             # than inline here) so the success dialog survives the rerun

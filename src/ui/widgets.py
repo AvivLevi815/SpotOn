@@ -48,6 +48,30 @@ def bump_uploader_key(base_key: str) -> None:
     st.session_state[f"{base_key}__version"] = st.session_state.get(f"{base_key}__version", 0) + 1
 
 
+def clear_phase_row_widget_state() -> None:
+    """
+    Deletes every transaction row's phase selectbox state (key
+    f"phase_{transaction_id}" in review_app.py's transaction table).
+
+    Each such selectbox persists its selection in session_state across
+    reruns independently of the freshly recomputed phase_id it's given as
+    `index=` — adding or editing a phase (its dates, in particular)
+    changes some rows' recomputed phase_id without the widget's own
+    remembered value following along. Left alone, the transaction table
+    would then see the widget's stale value differ from the new
+    phase_id, wrongly read that as the user manually clearing the phase,
+    and silently write a (0, 0) "explicitly unassigned" override —
+    corrupting exactly the rows the phase change was meant to affect.
+    Session state is shared across every page in a multipage app, so
+    this must run after ANY save that can change a transaction's
+    recomputed phase — not just from the page that renders the table.
+    """
+
+    for key in list(st.session_state.keys()):
+        if key.startswith("phase_") and key.rsplit("_", 1)[-1].isdigit():
+            del st.session_state[key]
+
+
 def do_upload(target_path: Path, uploaded_file, db_dir: Path, raw_dir: Path, uploader_key_base: str) -> None:
     """
     Writes uploaded_file's bytes to target_path and ingests just that one
