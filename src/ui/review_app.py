@@ -9,7 +9,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import streamlit as st
 
 from src.db import storage
-from src.domain import phases
+from src.domain import amount_overrides, phases
+from src.parsers import currency as currency_module
 from src.pipelines import ingestAll
 from src.reports import phase_summary
 from src.ui import widgets
@@ -22,6 +23,10 @@ DB_DIR = Path(os.environ.get("SPOTON_DB_DIR", str(ingestAll.DB_DIR)))
 # to any number of phases rather than being hardcoded to "Thailand".
 PALETTE = ["#F94144", "#F3722C", "#F9C74F", "#90BE6D", "#43AA8B", "#577590", "#277DA1"]
 NO_PHASE_COLOR = "#B0B0B0"
+
+# Every currency code the app can already recognize, for the manual
+# amount-correction dialog's currency picker.
+CURRENCY_OPTIONS = currency_module.ALL_CURRENCIES
 
 MONTH_NAMES = [
     "January", "February", "March", "April", "May", "June",
@@ -65,6 +70,10 @@ def _load_data(db_dir):
         on="import_id",
         how="left",
     )
+
+    amount_override_map = amount_overrides.load_amount_overrides(db_dir)
+    effective_df = amount_overrides.apply_amount_overrides(effective_df, amount_override_map)
+
     effective_df = effective_df.sort_values("date").reset_index(drop=True)
 
     return effective_df, phases_list
@@ -202,6 +211,59 @@ def _render_month_picker(effective_df) -> str | None:
     return f"{year}-{month:02d}"
 
 
+@st.dialog("Edit charged amount")
+def _render_edit_amount_dialog(row):
+    transaction_id = int(row["transaction_id"])
+    provider_id = int(row["provider_id"])
+    statement_period = row["statement_period"]
+    source_row_number = int(row["source_row_number"])
+
+    st.write(f"**{row['business_name']}** — {row['date'].date().isoformat()}")
+
+    charged_amount = row["charged_amount"]
+    # NaN (a bank-pending transaction, see fx.is_pending) isn't a usable
+    # number_input default — starting the field at 0 is clearer than
+    # showing "nan" and still lets the user enter the now-known amount.
+    default_amount = 0.0 if charged_amount != charged_amount else float(charged_amount)
+    default_currency = row["charged_currency"] if row["charged_currency"] in CURRENCY_OPTIONS else CURRENCY_OPTIONS[0]
+
+    # Keyed by transaction_id so opening this dialog for a different row
+    # always seeds fresh instead of carrying over another row's
+    # in-progress edit via a stale, reused widget key.
+    with st.form(f"edit_amount_form_{transaction_id}"):
+        amount = st.number_input(
+            "Charged amount", value=default_amount, step=0.01, format="%.2f",
+            key=f"edit_amount_value_{transaction_id}",
+        )
+        currency_code = st.selectbox(
+            "Currency", options=CURRENCY_OPTIONS, index=CURRENCY_OPTIONS.index(default_currency),
+            key=f"edit_amount_currency_{transaction_id}",
+        )
+        note = st.text_input(
+            f"Note (up to {amount_overrides.MAX_NOTE_LENGTH} characters)",
+            value=row["amount_override_note"] or "",
+            max_chars=amount_overrides.MAX_NOTE_LENGTH,
+            key=f"edit_amount_note_{transaction_id}",
+        )
+        save_clicked = st.form_submit_button("Save", type="primary")
+
+    if row["is_amount_overridden"]:
+        # Reverting just deletes the correction row — transactions.csv's
+        # parsed value was never touched, so there's no separate
+        # "original" to restore from; only ever the one it always was.
+        st.caption(f"Original: `{row['parsed_charged_amount']:.2f} {row['parsed_charged_currency']}`")
+        if st.button("Revert to original value", key=f"edit_amount_revert_{transaction_id}"):
+            amount_overrides.delete_amount_override(DB_DIR, provider_id, statement_period, source_row_number)
+            st.rerun()
+
+    if save_clicked:
+        amount_overrides.upsert_amount_override(
+            DB_DIR, provider_id, statement_period, source_row_number,
+            charged_amount=float(amount), charged_currency=currency_code, note=note or None,
+        )
+        st.rerun()
+
+
 def _render_transaction_rows(effective_df, phases_list):
     """One row per transaction with a phase selectbox; changing it writes an override immediately and reruns the page."""
 
@@ -209,25 +271,35 @@ def _render_transaction_rows(effective_df, phases_list):
     phase_options.update({p.phase_id: p.name for p in phases_list})
     option_ids = list(phase_options.keys())
 
-    header = st.columns([1.5, 3.5, 2, 0.5, 2.5])
+    header = st.columns([1.3, 3, 1.8, 0.5, 0.5, 2.4])
     header[0].markdown("**Date**")
     header[1].markdown("**Business**")
     header[2].markdown("**Charged**")
     header[3].markdown("")
-    header[4].markdown("**Phase**")
+    header[4].markdown("")
+    header[5].markdown("**Phase**")
 
     for _, row in effective_df.iterrows():
-        cols = st.columns([1.5, 3.5, 2, 0.5, 2.5])
+        cols = st.columns([1.3, 3, 1.8, 0.5, 0.5, 2.4])
         cols[0].write(row["date"].date().isoformat())
         cols[1].write(row["business_name"])
-        cols[2].write(f"{row['charged_amount']:.2f} {row['charged_currency']}")
+
+        charged_label = f"{row['charged_amount']:.2f} {row['charged_currency']}"
+        if row["is_amount_overridden"]:
+            charged_label += " ✎"
+        cols[2].write(charged_label)
+        if row["is_amount_overridden"] and row["amount_override_note"]:
+            cols[2].caption(row["amount_override_note"])
+
+        if cols[3].button("✎", key=f"edit_amount_btn_{row['transaction_id']}", help="Edit charged amount"):
+            _render_edit_amount_dialog(row)
 
         current_phase_id = int(row["phase_id"])
         color = _phase_color(current_phase_id, phases_list)
-        cols[3].markdown(f'<span style="color:{color};">●</span>', unsafe_allow_html=True)
+        cols[4].markdown(f'<span style="color:{color};">●</span>', unsafe_allow_html=True)
 
         default_index = option_ids.index(current_phase_id) if current_phase_id in option_ids else 0
-        selected_phase_id = cols[4].selectbox(
+        selected_phase_id = cols[5].selectbox(
             "phase",
             options=option_ids,
             index=default_index,

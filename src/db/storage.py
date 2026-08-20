@@ -64,8 +64,8 @@ def merge(
     never dropped or otherwise mutated.
     """
 
-    next_import_id = _next_id(existing_imports_df, "import_id")
-    next_transaction_id = _next_id(existing_transactions_df, "transaction_id")
+    next_import_id = next_id(existing_imports_df, "import_id")
+    next_transaction_id = next_id(existing_transactions_df, "transaction_id")
 
     active_by_statement = _active_statement_index(existing_imports_df)
 
@@ -142,7 +142,7 @@ def merge(
     return transactions_df, imports_df
 
 
-def _next_id(df: pd.DataFrame, column: str) -> int:
+def next_id(df: pd.DataFrame, column: str) -> int:
     """Next sequential id for column: 1 if df has none yet, else its current max + 1."""
 
     if df.empty or df[column].isna().all():
