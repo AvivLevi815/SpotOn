@@ -25,9 +25,8 @@ PALETTE = ["#F94144", "#F3722C", "#F9C74F", "#90BE6D", "#43AA8B", "#577590", "#2
 NO_PHASE_COLOR = "#B0B0B0"
 
 # Every currency code the app can already recognize, for the manual
-# amount-correction dialog's currency picker — reuses the parsers' own
-# source of truth rather than a separately maintained list.
-CURRENCY_OPTIONS = sorted(set(currency_module.SYMBOL_TO_CURRENCY.values()))
+# amount-correction dialog's currency picker.
+CURRENCY_OPTIONS = currency_module.ALL_CURRENCIES
 
 MONTH_NAMES = [
     "January", "February", "March", "April", "May", "June",

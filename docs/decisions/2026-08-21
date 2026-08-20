@@ -1,0 +1,17 @@
+Decision Log — 2026-08-21
+
+Manual Transaction Entry
+
+Decision: a new page (`src/ui/pages/add_transaction.py`) and pipeline function (`ingestAll.add_manual_transaction()`) let a transaction be recorded by hand — date, business name, amount, currency, cash/card, project/phase — with no raw provider file behind it at all, for cash spending or anything a card statement never captured (the kind of gap the BIT/Zer4U/flower-delivery style questions earlier were probing for).
+
+Reason / design choices:
+
+- **A synthetic third provider, not a fake file.** Manual entries get `provider_id=MANUAL_PROVIDER_ID` (2), distinct from CAL (0) and Isracard (1), so they flow through the same active-transactions/removal machinery (`storage.load_active_transactions`, `ingestAll.remove_import`) as parsed statement rows, without pretending to be one. `MANUAL_PROVIDER_ID` is deliberately NOT added to `PROVIDER_PARSERS` — that registry drives file-based discovery (`detect_provider`, `ingest()`), which manual entries have no business going through.
+
+- **`statement_period="manual"` for every entry, `source_row_number=transaction_id`.** The (provider_id, statement_period) pair is what `storage.merge()` uses to decide whether a new import supersedes an old one — giving every manual entry the real calendar month it happened in would make two manual entries in the same month silently supersede each other, deleting the first. A single constant `statement_period` sidesteps that (`add_manual_transaction` doesn't go through `storage.merge()` at all; it appends both rows directly, since merge's supersession logic doesn't apply here regardless). It also can never collide with a real `"YYYY-MM"` statement_period the Upload page might be showing — that page looks up active imports by exactly that kind of string and would raise a `KeyError` on an unrecognized provider_id if a manual entry's period ever matched what was being browsed. Since every entry shares the same statement_period, `source_row_number` — normally a row's position in a raw file — is instead the transaction's own id (globally unique), which is what actually keeps every manual entry's phase/amount override key distinct.
+
+- **`original_amount`/`original_currency` and `charged_amount`/`charged_currency` are set to the same value.** The split exists to capture a real card-network phenomenon (merchant currency vs. billing currency can differ). A hand-recorded amount has no such split — there's only what was actually paid.
+
+- **project_id/phase_id are exactly what the user picks, not run through `assign_phase()`.** The whole point is explicit assignment; `phase_confidence=1.0`, the same value an explicit phase override gets. The UI offers one combined "Project — Phase" picker (deriving project_id from whichever phase is chosen) rather than two independent dropdowns, matching how the rest of the app already works — the Home page's phase dropdown and phase overrides always derive project_id from the chosen phase too, and nothing in the app supports a phase/project combination other than that.
+
+Also renamed `storage._next_id()` to `storage.next_id()` (dropped the underscore) since `add_manual_transaction()` is now a second real caller outside `storage.merge()`.

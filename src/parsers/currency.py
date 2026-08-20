@@ -48,6 +48,12 @@ AMBIGUOUS_YEN_CANDIDATES = [
     ("CNY", 0.43),
 ]
 
+# Every currency code the app can recognize, for UI currency pickers
+# (manual transaction entry, the amount-correction dialog) — a single
+# source of truth derived from SYMBOL_TO_CURRENCY rather than a
+# separately maintained list.
+ALL_CURRENCIES = sorted(set(SYMBOL_TO_CURRENCY.values()))
+
 _NUMBER_FORMAT_TOKEN_RE = re.compile(r"\[\$([^\]-]+)\]")
 
 

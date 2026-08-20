@@ -5,6 +5,7 @@ from pathlib import Path
 import pandas as pd
 
 from src.db import storage, validation
+from src.db.schema import IMPORT_COLUMNS, TRANSACTION_COLUMNS
 from src.domain import phases
 from src.parsers import cal, isracard
 
@@ -26,6 +27,11 @@ PROVIDER_PARSERS = {
     "cal": (0, cal.parse),
     "isracard": (1, isracard.parse),
 }
+
+# Not in PROVIDER_PARSERS: manual entries have no file to parse and
+# aren't discovered by detect_provider()/ingest() — they're created
+# directly via add_manual_transaction().
+MANUAL_PROVIDER_ID = 2
 
 
 # ---------------------------------------------------------------------
@@ -163,6 +169,82 @@ def remove_import(db_dir: Path, raw_dir: Path, archive_dir: Path, import_id: int
 
     if is_active and raw_file_path.exists():
         archive_raw_file(raw_file_path, archive_dir)
+
+
+def add_manual_transaction(
+    db_dir: Path,
+    date: datetime,
+    business_name: str,
+    amount: float,
+    currency: str,
+    is_cash: bool,
+    project_id: int,
+    phase_id: int,
+) -> None:
+    """
+    Records a transaction with no provider statement behind it — cash
+    spending, or anything a card statement never captured. Gets its own
+    import row (provider_id=MANUAL_PROVIDER_ID) so it participates in
+    the same active-transactions/removal machinery as a parsed
+    statement's rows, without pretending to be one: statement_period is
+    the constant "manual" rather than a real "YYYY-MM" (so it can never
+    collide with a real statement the Upload page might be showing —
+    that page looks up active imports by exactly that kind of string),
+    and source_row_number is the transaction's own id (globally unique,
+    so no two manual entries ever collide on the same override key).
+
+    original_amount/currency and charged_amount/currency are set to the
+    same value: there's no separate merchant-vs-billing-currency
+    distinction for something recorded by hand, only what was actually
+    paid. project_id/phase_id are exactly what the caller passed in —
+    not run through assign_phase()'s date-range matching, since the
+    whole point is the user is choosing them explicitly — with
+    phase_confidence=1.0, the same as an explicit phase override.
+    """
+
+    transactions_df, imports_df = storage.load(db_dir)
+
+    transaction_id = storage.next_id(transactions_df, "transaction_id")
+    import_id = storage.next_id(imports_df, "import_id")
+
+    row = {
+        "project_id": project_id,
+        "phase_id": phase_id,
+        "phase_confidence": 1.0,
+        "transaction_id": transaction_id,
+        "date": date,
+        "original_amount": amount,
+        "original_currency": currency,
+        "charged_amount": amount,
+        "charged_currency": currency,
+        "business_name": business_name,
+        "is_cash": is_cash,
+        "import_id": import_id,
+        "credit_card_enum": MANUAL_PROVIDER_ID,
+        "source_row_number": transaction_id,
+    }
+    validation.validate_parsed_rows([row])
+
+    import_row = {
+        "import_id": import_id,
+        "provider_id": MANUAL_PROVIDER_ID,
+        "statement_period": "manual",
+        "raw_file": f"manual-{transaction_id}",
+        "imported_at": datetime.now().isoformat(),
+        "status": "valid",
+        "error_message": pd.NA,
+        "superseded_by": pd.NA,
+        "deleted_at": pd.NA,
+    }
+
+    transactions_df = pd.concat(
+        [transactions_df, pd.DataFrame([row], columns=TRANSACTION_COLUMNS)], ignore_index=True,
+    )
+    imports_df = pd.concat(
+        [imports_df, pd.DataFrame([import_row], columns=IMPORT_COLUMNS)], ignore_index=True,
+    )
+
+    storage.save(transactions_df, imports_df, db_dir)
 
 
 # ---------------------------------------------------------------------
