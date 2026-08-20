@@ -3,7 +3,7 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
-from src.parsers.currency import currency_from_symbol
+from src.parsers.currency import currency_from_symbol, resolve_yen_symbol
 
 _DATE_FORMAT = "%d.%m.%y"
 
@@ -68,13 +68,26 @@ def _parse_data_row(row) -> dict:
     original_amount_cell, original_currency_cell = row[2], row[3]
     charged_amount_cell, charged_currency_cell = row[4], row[5]
 
+    original_amount = float(original_amount_cell.value)
+    charged_amount = float(charged_amount_cell.value)
+    charged_currency = currency_from_symbol(charged_currency_cell.value)
+
+    # "¥" is genuinely ambiguous between JPY and CNY (real statements have
+    # used it for both) and can't be resolved by a static symbol lookup —
+    # it's disambiguated per-row from the issuer's own implied rate instead.
+    original_symbol = _cell_text(original_currency_cell).strip()
+    if original_symbol == "¥":
+        original_currency = resolve_yen_symbol(original_amount, charged_amount, charged_currency)
+    else:
+        original_currency = currency_from_symbol(original_symbol)
+
     return {
         "date": _parse_date(date_cell.value),
         "business_name": _cell_text(business_cell).strip(),
-        "original_amount": float(original_amount_cell.value),
-        "original_currency": currency_from_symbol(original_currency_cell.value),
-        "charged_amount": float(charged_amount_cell.value),
-        "charged_currency": currency_from_symbol(charged_currency_cell.value),
+        "original_amount": original_amount,
+        "original_currency": original_currency,
+        "charged_amount": charged_amount,
+        "charged_currency": charged_currency,
         "is_cash": False,
         "source_row_number": date_cell.row,
     }

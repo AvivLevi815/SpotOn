@@ -29,6 +29,21 @@ def test_foreign_currency_without_rate_is_unresolved(monkeypatch):
     assert fx.to_nis(_row("USD", 10.0)) is None
 
 
+def test_nan_charged_amount_is_unresolved_even_for_ils():
+    # NaN marks a CAL transaction still settling (see src/parsers/cal.py)
+    # whose true charged amount isn't known yet — must not be treated as
+    # a real 0/NaN ILS amount just because "ILS" skips the rate lookup.
+    assert fx.to_nis(_row("ILS", float("nan"))) is None
+
+
+def test_nan_charged_amount_is_unresolved_for_foreign_currency(monkeypatch):
+    monkeypatch.setattr(fx, "EXCHANGE_RATES", [
+        fx.ExchangeRate(currency="AUD", rate_date=date(2026, 2, 1), rate_to_ils=2.1),
+    ])
+
+    assert fx.to_nis(_row("AUD", float("nan"))) is None
+
+
 def test_get_rate_to_ils_exact_date_match_only(monkeypatch):
     monkeypatch.setattr(fx, "EXCHANGE_RATES", [
         fx.ExchangeRate(currency="USD", rate_date=date(2026, 2, 1), rate_to_ils=3.7),

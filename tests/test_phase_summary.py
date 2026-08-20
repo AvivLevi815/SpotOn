@@ -59,6 +59,26 @@ def test_unresolved_transaction_counted_but_not_summed(effective_df, two_phases)
     summary = phase_summary.summarize_by_phase(effective_df, two_phases)
 
     assert summary["unresolved_count"] == 1
+    # The USD row is unresolved for lacking a rate, not for being pending.
+    assert summary["pending_count"] == 0
+    assert phase_summary.summarize_by_phase(effective_df, two_phases)["phases"][0]["pending_count"] == 0
+
+
+def test_pending_transaction_counted_distinctly_from_rate_unresolved(two_phases):
+    df = pd.DataFrame([
+        # Thailand, unresolvable for lacking a rate.
+        {"transaction_id": 1, "phase_id": 1, "charged_amount": 10.0, "charged_currency": "USD", "date": datetime(2026, 2, 1)},
+        # Thailand, unresolvable because the bank hasn't settled it yet.
+        {"transaction_id": 2, "phase_id": 1, "charged_amount": float("nan"), "charged_currency": "AUD", "date": datetime(2026, 2, 2)},
+    ])
+
+    summary = phase_summary.summarize_by_phase(df, two_phases)
+
+    assert summary["unresolved_count"] == 2
+    assert summary["pending_count"] == 1
+    thailand = next(p for p in summary["phases"] if p["name"] == "Thailand")
+    assert thailand["excluded_count"] == 2
+    assert thailand["pending_count"] == 1
 
 
 def test_phase_with_no_transactions_reports_zero(two_phases):

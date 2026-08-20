@@ -22,12 +22,14 @@ def test_ingest_all_real_files_smoke(tmp_path):
 
     assert len(active_df) > 0
     assert list(transactions_df.columns) == TRANSACTION_COLUMNS
+    # charged_amount is deliberately excluded: NaN there marks a real CAL
+    # transaction still settling, whose charged amount isn't known yet
+    # (see src/parsers/cal.py) — not missing/invalid data.
     assert not transactions_df[[
         "transaction_id",
         "date",
         "original_amount",
         "original_currency",
-        "charged_amount",
         "charged_currency",
         "business_name",
         "import_id",

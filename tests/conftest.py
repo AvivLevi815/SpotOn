@@ -65,7 +65,7 @@ def make_cal_workbook(tmp_path):
                     row.get("charged_amount"),
                     row.get("transaction_type", "רגילה"),
                     row.get("category"),
-                    None,
+                    row.get("note"),
                 ])
                 _set_format(ws, row_idx, 3, row["original_format"])
                 if row.get("charged_amount") is not None:

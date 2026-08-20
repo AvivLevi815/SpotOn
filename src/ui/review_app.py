@@ -12,6 +12,7 @@ from src.db import storage
 from src.domain import phases
 from src.pipelines import ingestAll
 from src.reports import phase_summary
+from src.ui import widgets
 
 # Overridable via SPOTON_DB_DIR so tests can point this at an isolated
 # tmp_path instead of the real local db/.
@@ -56,7 +57,7 @@ def _load_data(db_dir):
     phases_list = phases.load_phases(db_dir)
     overrides = phases.load_overrides(db_dir)
 
-    effective_df = phases.apply_overrides(active_df, imports_df, overrides)
+    effective_df = phases.apply_overrides(active_df, imports_df, overrides, phases_list)
     # apply_overrides drops provider_id/statement_period after using them
     # internally; the UI needs them again to write new overrides.
     effective_df = effective_df.merge(
@@ -76,19 +77,44 @@ def _render_summary(effective_df, phases_list):
 
     st.metric("Total spent (assigned to a phase)", f"{summary['total_nis']:,.2f} NIS")
     if summary["unresolved_count"]:
-        st.caption(f"{summary['unresolved_count']} transaction(s) excluded: no exchange rate available")
+        st.caption(f"{summary['unresolved_count']} transaction(s) excluded: {_unresolved_reason(summary['pending_count'], summary['unresolved_count'])}")
 
     if not summary["phases"]:
         return
 
     st.markdown("**By phase**")
-    for phase_stat in summary["phases"]:
+    sorted_phases = sorted(summary["phases"], key=lambda p: p["start_date"], reverse=True)
+    for phase_stat in sorted_phases:
         cols = st.columns([0.3, 3, 3, 2])
         color = _phase_color(phase_stat["phase_id"], phases_list)
         cols[0].markdown(f'<span style="color:{color};">●</span>', unsafe_allow_html=True)
         cols[1].write(phase_stat["name"])
         cols[2].write(f"{phase_stat['start_date'].isoformat()} – {phase_stat['end_date'].isoformat()}")
-        cols[3].write(f"{phase_stat['total_nis']:,.2f} NIS")
+        total_label = f"{phase_stat['total_nis']:,.2f} NIS"
+        if phase_stat["excluded_count"]:
+            # Without this, a phase whose total looks "too low" gives no
+            # visible clue that transactions are being silently dropped —
+            # either still processed by the bank or lacking a resolvable
+            # exchange rate — the grand-total caption above only reports
+            # this in aggregate, not per phase.
+            other_count = phase_stat["excluded_count"] - phase_stat["pending_count"]
+            parts = []
+            if phase_stat["pending_count"]:
+                parts.append(f"{phase_stat['pending_count']} processed by the bank")
+            if other_count:
+                parts.append(f"{other_count} unresolved")
+            total_label += " ⚠️ " + ", ".join(parts)
+        cols[3].write(total_label)
+
+
+def _unresolved_reason(pending_count: int, unresolved_count: int) -> str:
+    """Wording for the grand-total caption: distinguishes bank-pending transactions from a missing exchange rate, or both when mixed."""
+
+    if pending_count == unresolved_count:
+        return "processed by the bank"
+    if pending_count == 0:
+        return "no exchange rate available"
+    return f"{pending_count} processed by the bank, {unresolved_count - pending_count} with no exchange rate available"
 
 
 MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -228,6 +254,15 @@ def _render_transaction_rows(effective_df, phases_list):
             st.rerun()
 
 
+@st.dialog("Phase added")
+def _render_phase_added_dialog(details: dict):
+    # dismissible=True is the st.dialog default, so clicking outside the
+    # modal (or the "X", or Escape) already closes it with no extra code.
+    st.success(f"'{details['name']}' was added")
+    st.write(f"**Project:** {details['project_name']}")
+    st.write(f"**Dates:** {details['start_date']} → {details['end_date']}")
+
+
 def _render_add_phase_form(phases_list):
     projects = phases.load_projects(DB_DIR)
     project_options = {p.project_id: p.name for p in projects}
@@ -238,7 +273,7 @@ def _render_add_phase_form(phases_list):
         st.info("Add a project first.")
         return
 
-    with st.form("add_phase_form"):
+    with st.form("add_phase_form", clear_on_submit=True):
         name = st.text_input("Phase name", key="new_phase_name")
         project_id = st.selectbox(
             "Project", options=list(project_options.keys()),
@@ -248,14 +283,26 @@ def _render_add_phase_form(phases_list):
         end = st.date_input("End date", key="new_phase_end")
         submitted = st.form_submit_button("Add phase")
 
-        if submitted and name:
+        if submitted and name and start > end:
+            st.error("Start date must be on or before end date.")
+        elif submitted and name:
             next_phase_id = max((p.phase_id for p in phases_list), default=0) + 1
             new_phase = phases.Phase(
                 phase_id=next_phase_id, project_id=project_id, name=name,
                 start_date=start, end_date=end,
             )
             phases.save_phases(phases_list + [new_phase], DB_DIR)
-            st.success(f"Added phase '{name}'")
+            widgets.clear_phase_row_widget_state()
+
+            # Stashed in session_state and shown after the rerun (rather
+            # than inline here) so the success dialog survives the rerun
+            # that clear_on_submit triggers to reset the form's fields.
+            st.session_state["phase_added_details"] = {
+                "name": new_phase.name,
+                "project_name": project_options[project_id],
+                "start_date": new_phase.start_date.isoformat(),
+                "end_date": new_phase.end_date.isoformat(),
+            }
             st.rerun()
 
 
@@ -283,6 +330,12 @@ def _render_add_project_form():
 def main():
     st.set_page_config(page_title="Phase Review", layout="wide")
     st.title("Transaction Phase Review")
+
+    # Popped (not just read) so the dialog only opens once, right after
+    # the rerun that follows a successful "Add phase" submit, and doesn't
+    # reopen on every subsequent rerun of the page.
+    if "phase_added_details" in st.session_state:
+        _render_phase_added_dialog(st.session_state.pop("phase_added_details"))
 
     effective_df, phases_list = _load_data(DB_DIR)
 

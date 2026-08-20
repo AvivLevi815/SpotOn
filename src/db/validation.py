@@ -29,8 +29,8 @@ def validate_parsed_rows(rows: list[dict]) -> None:
             index, "original_amount", "must be a non-null numeric value",
         )
         _require(
-            _is_finite_number(row.get("charged_amount")),
-            index, "charged_amount", "must be a non-null numeric value",
+            _is_number_or_nan(row.get("charged_amount")),
+            index, "charged_amount", "must be a numeric value (NaN allowed for a not-yet-settled charge)",
         )
         _require(
             _is_non_empty_str(row.get("original_currency")),
@@ -62,6 +62,17 @@ def _is_finite_number(value) -> bool:
     if not isinstance(value, (int, float)):
         return False
     return not math.isnan(value)
+
+
+def _is_number_or_nan(value) -> bool:
+    # charged_amount's one deliberate exception to _is_finite_number:
+    # NaN means "not settled yet" (see src/parsers/cal.py), a genuinely
+    # unknown amount rather than invalid data — original_amount has no
+    # equivalent case, since a merchant amount is always known at
+    # purchase time, so it still requires _is_finite_number strictly.
+    if value is None or isinstance(value, bool):
+        return False
+    return isinstance(value, (int, float))
 
 
 def _is_non_empty_str(value) -> bool:

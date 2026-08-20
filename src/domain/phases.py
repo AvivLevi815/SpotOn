@@ -211,6 +211,16 @@ def load_phase_config(db_dir: Path) -> PhaseConfig:
     )
 
 
+def _match_phase_by_date(row_date: date, phases_list: list[Phase]) -> tuple[int, int] | None:
+    """First phase (in list order) whose inclusive date range contains row_date, or None if no phase matches."""
+
+    for phase in phases_list:
+        if phase.start_date <= row_date <= phase.end_date:
+            return phase.project_id, phase.phase_id
+
+    return None
+
+
 def assign_phase(
     provider_id: int,
     statement_period: str,
@@ -231,7 +241,9 @@ def assign_phase(
 
     Phases are assumed non-overlapping for now; first match in
     phase_config.phases order wins. Unmatched rows stay unassigned
-    (project_id=0, phase_id=0, phase_confidence=0.0).
+    (project_id=0, phase_id=0, phase_confidence=0.0). This result is
+    stamped onto the transaction at ingestion time as a starting point —
+    see apply_overrides() for why it isn't the final word for display.
     """
 
     key = (provider_id, statement_period, row["source_row_number"])
@@ -244,22 +256,30 @@ def assign_phase(
     if isinstance(row_date, datetime):
         row_date = row_date.date()
 
-    for phase in phase_config.phases:
-        if phase.start_date <= row_date <= phase.end_date:
-            return phase.project_id, phase.phase_id, 1.0
+    match = _match_phase_by_date(row_date, phase_config.phases)
+    if match is None:
+        return UNASSIGNED
 
-    return UNASSIGNED
+    project_id, phase_id = match
+    return project_id, phase_id, 1.0
 
 
 def apply_overrides(
     transactions_df: pd.DataFrame,
     imports_df: pd.DataFrame,
     overrides: dict[tuple[int, str, int], tuple[int, int]],
+    phases_list: list[Phase],
 ) -> pd.DataFrame:
     """
-    Overlays project_id/phase_id with any matching override, for display
-    purposes only — does not call assign_phase() or re-run date-range
-    matching. Adds an is_overridden column so callers can distinguish
+    Resolves the effective project_id/phase_id for every row: an override
+    wins outright, exactly as in assign_phase(). Otherwise the phase is
+    recomputed fresh from phases_list's date ranges rather than trusting
+    the project_id/phase_id stamped on the row at ingestion time —
+    assign_phase() only runs once, when a statement is first ingested, so
+    the stored value would otherwise go stale as soon as a phase is added
+    or its date range edited afterward, silently excluding
+    already-ingested transactions from a phase that now covers their
+    date. Adds an is_overridden column so callers can distinguish
     manually-corrected rows from ones matched by the automatic rule.
     transactions_df doesn't carry provider_id/statement_period directly,
     so those are recovered by joining through import_id against
@@ -272,22 +292,38 @@ def apply_overrides(
         how="left",
     )
 
+    if merged.empty:
+        # merged.apply(axis=1) can't infer a return shape from zero rows
+        # and raises rather than producing an empty result — hit on a
+        # fresh install (ensure_seeded() creates a default phase before
+        # any statement has ever been uploaded, so this path runs before
+        # any real data exists), not just a hypothetical.
+        merged["is_overridden"] = pd.Series(dtype=bool)
+        return merged.drop(columns=["provider_id", "statement_period"])
+
     def _resolve(row) -> pd.Series:
         key = (row["provider_id"], row["statement_period"], row["source_row_number"])
         override = overrides.get(key)
 
-        if override is None:
+        if override is not None:
+            project_id, phase_id = override
             return pd.Series({
-                "project_id": row["project_id"],
-                "phase_id": row["phase_id"],
-                "is_overridden": False,
+                "project_id": project_id,
+                "phase_id": phase_id,
+                "is_overridden": True,
             })
 
-        project_id, phase_id = override
+        row_date = row["date"]
+        if isinstance(row_date, datetime):
+            row_date = row_date.date()
+
+        match = _match_phase_by_date(row_date, phases_list)
+        project_id, phase_id = match if match is not None else UNASSIGNED[:2]
+
         return pd.Series({
             "project_id": project_id,
             "phase_id": phase_id,
-            "is_overridden": True,
+            "is_overridden": False,
         })
 
     resolved = merged.apply(_resolve, axis=1)

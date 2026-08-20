@@ -51,12 +51,21 @@ def test_upload_page_runs(seeded_env):
     assert confirm_button.disabled
 
 
+def test_year_defaults_to_the_current_year(seeded_env):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    assert not at.exception
+    assert at.number_input(key="upload_month_year").value == date.today().year
+
+
 def test_upload_page_shows_existing_active_file_for_selected_month(seeded_env):
     at = AppTest.from_file(str(APP_PATH))
     at.run()
     assert not at.exception
 
-    at.date_input[0].set_value(date(2026, 2, 15))
+    at.number_input(key="upload_month_year").set_value(2026)
+    at.selectbox(key="upload_month_month").set_value(2)
     at.run()
 
     assert not at.exception
@@ -69,7 +78,8 @@ def test_upload_page_shows_nothing_for_a_month_with_no_active_file(seeded_env):
     at = AppTest.from_file(str(APP_PATH))
     at.run()
 
-    at.date_input[0].set_value(date(2025, 1, 15))
+    at.number_input(key="upload_month_year").set_value(2025)
+    at.selectbox(key="upload_month_month").set_value(1)
     at.run()
 
     assert not at.exception

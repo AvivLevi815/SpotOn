@@ -70,8 +70,12 @@ def seeded_db(tmp_path, monkeypatch):
 
     phases.save_phases([
         phases.Phase(
+            # Narrow on purpose: transaction_id 5's date (May 2026) must be
+            # excluded via genuine date-range mismatch, not merely because
+            # its stored phase_id happens to be 0 — apply_overrides()
+            # recomputes phase membership from these dates on every load.
             phase_id=THAILAND_PHASE_ID, project_id=1, name="Thailand",
-            start_date=datetime(2026, 1, 1).date(), end_date=datetime(2026, 12, 31).date(),
+            start_date=datetime(2026, 1, 16).date(), end_date=datetime(2026, 2, 26).date(),
         ),
     ], db_dir)
 
@@ -95,6 +99,23 @@ def test_included_and_excluded_counts(seeded_db):
     assert report["included_count"] == 2
     assert report["excluded_count"] == 1
     assert report["unresolved_transaction_ids"] == [4]
+    # Row 4 is unresolved for lacking a EUR rate, not for being pending.
+    assert report["pending_count"] == 0
+
+
+def test_pending_transaction_counted_distinctly(seeded_db):
+    transactions_df, imports_df = storage.load(seeded_db)
+    pending_row = _transaction(6, 2, THAILAND_PHASE_ID, "AUD", 40.0, "AUD", float("nan"), datetime(2026, 2, 3))
+    transactions_df = pd.concat(
+        [transactions_df, pd.DataFrame([pending_row], columns=TRANSACTION_COLUMNS)], ignore_index=True,
+    )
+    storage.save(transactions_df, imports_df, seeded_db)
+
+    report = _report(seeded_db)
+
+    assert report["pending_count"] == 1
+    assert report["excluded_count"] == 2
+    assert 6 in report["unresolved_transaction_ids"]
 
 
 def test_superseded_and_other_phase_rows_are_not_counted(seeded_db):

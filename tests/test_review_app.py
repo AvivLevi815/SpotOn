@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -56,8 +56,13 @@ def seeded_db(tmp_path):
     ], db_dir)
     phases.save_phases([
         phases.Phase(
+            # Narrow on purpose: STORE B (May 2026) and STORE C (Nov 2025)
+            # must be excluded via genuine date-range mismatch, not merely
+            # because their stored phase_id happens to be 0 —
+            # apply_overrides() recomputes phase membership from these
+            # dates on every load.
             phase_id=1, project_id=1, name="Thailand",
-            start_date=datetime(2026, 1, 1).date(), end_date=datetime(2026, 12, 31).date(),
+            start_date=datetime(2026, 1, 16).date(), end_date=datetime(2026, 2, 26).date(),
         ),
     ], db_dir)
 
@@ -126,3 +131,214 @@ def test_summary_metric_stays_global_regardless_of_selected_month(seeded_db, mon
     # neither STORE B nor STORE C (phase_id=0) should contribute — and
     # this must hold even though the picker currently shows May 2026.
     assert at.metric[0].value == "10.00 NIS"
+
+
+def test_by_phase_section_sorted_newest_start_date_first(tmp_path, monkeypatch):
+    transactions_df = pd.DataFrame([{
+        "project_id": 1, "phase_id": 1, "phase_confidence": 1.0, "transaction_id": 1,
+        "date": datetime(2026, 2, 1), "original_amount": 10.0, "original_currency": "ILS",
+        "charged_amount": 10.0, "charged_currency": "ILS", "business_name": "STORE A",
+        "is_cash": False, "import_id": 1, "credit_card_enum": 0, "source_row_number": 1,
+    }], columns=TRANSACTION_COLUMNS)
+    imports_df = pd.DataFrame([{
+        "import_id": 1, "provider_id": 0, "statement_period": "2026-02",
+        "raw_file": "cal/2026/02.xlsx", "imported_at": "2026-02-01T00:00:00",
+        "status": "valid", "error_message": pd.NA, "superseded_by": pd.NA, "deleted_at": pd.NA,
+    }], columns=IMPORT_COLUMNS)
+
+    db_dir = tmp_path / "db"
+    storage.save(transactions_df, imports_df, db_dir)
+    phases.save_projects([
+        phases.Project(project_id=1, name="2026 Trip", start_date=date(2026, 1, 1), end_date=date(2026, 12, 31)),
+    ], db_dir)
+    # Saved in chronological (oldest-first) order, same as the "Add
+    # phase" form naturally produces — the render order must not just
+    # mirror storage order.
+    phases.save_phases([
+        phases.Phase(phase_id=1, project_id=1, name="Thailand", start_date=date(2026, 1, 16), end_date=date(2026, 2, 26)),
+        phases.Phase(phase_id=2, project_id=1, name="Vietnam", start_date=date(2026, 2, 27), end_date=date(2026, 3, 27)),
+        phases.Phase(phase_id=3, project_id=1, name="Japan", start_date=date(2026, 3, 28), end_date=date(2026, 5, 6)),
+    ], db_dir)
+
+    monkeypatch.setenv("SPOTON_DB_DIR", str(db_dir))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    assert not at.exception
+    names_in_order = [m.value for m in at.markdown if m.value in ("Thailand", "Vietnam", "Japan")]
+    assert names_in_order == ["Japan", "Vietnam", "Thailand"]
+
+
+def test_phase_row_flags_unresolved_transactions(tmp_path, monkeypatch):
+    # A phase whose total looks artificially low because of unresolvable
+    # exchange rates must show that inline on its own row, not just as
+    # an aggregate caption above the whole table — this is what let a
+    # real Japan-phase gap (255 of 272 transactions silently excluded)
+    # go unnoticed until someone asked why the total looked wrong.
+    transactions_df = pd.DataFrame([
+        {
+            "project_id": 1, "phase_id": 1, "phase_confidence": 1.0, "transaction_id": 1,
+            "date": datetime(2026, 2, 1), "original_amount": 10.0, "original_currency": "EUR",
+            "charged_amount": 10.0, "charged_currency": "EUR", "business_name": "STORE A",
+            "is_cash": False, "import_id": 1, "credit_card_enum": 0, "source_row_number": 1,
+        },
+    ], columns=TRANSACTION_COLUMNS)
+    imports_df = pd.DataFrame([{
+        "import_id": 1, "provider_id": 0, "statement_period": "2026-02",
+        "raw_file": "cal/2026/02.xlsx", "imported_at": "2026-02-01T00:00:00",
+        "status": "valid", "error_message": pd.NA, "superseded_by": pd.NA, "deleted_at": pd.NA,
+    }], columns=IMPORT_COLUMNS)
+
+    db_dir = tmp_path / "db"
+    storage.save(transactions_df, imports_df, db_dir)
+    phases.save_projects([
+        phases.Project(project_id=1, name="2026 Trip", start_date=date(2026, 1, 1), end_date=date(2026, 12, 31)),
+    ], db_dir)
+    phases.save_phases([
+        phases.Phase(phase_id=1, project_id=1, name="Thailand", start_date=date(2026, 1, 16), end_date=date(2026, 2, 26)),
+    ], db_dir)
+
+    monkeypatch.setenv("SPOTON_DB_DIR", str(db_dir))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    assert not at.exception
+    assert any("1 unresolved" in w.value for w in at.markdown)
+
+
+def test_phase_row_flags_pending_transactions_distinctly(tmp_path, monkeypatch):
+    # A NaN charged_amount (see fx.is_pending / src/parsers/cal.py) means
+    # the bank hasn't settled the charge yet — a different reason than a
+    # missing exchange rate, and must say so distinctly rather than
+    # lumping both under the generic "unresolved" label.
+    transactions_df = pd.DataFrame([
+        {
+            "project_id": 1, "phase_id": 1, "phase_confidence": 1.0, "transaction_id": 1,
+            "date": datetime(2026, 2, 1), "original_amount": 10.0, "original_currency": "AUD",
+            "charged_amount": float("nan"), "charged_currency": "AUD", "business_name": "PENDING STORE",
+            "is_cash": False, "import_id": 1, "credit_card_enum": 0, "source_row_number": 1,
+        },
+    ], columns=TRANSACTION_COLUMNS)
+    imports_df = pd.DataFrame([{
+        "import_id": 1, "provider_id": 0, "statement_period": "2026-02",
+        "raw_file": "cal/2026/02.xlsx", "imported_at": "2026-02-01T00:00:00",
+        "status": "valid", "error_message": pd.NA, "superseded_by": pd.NA, "deleted_at": pd.NA,
+    }], columns=IMPORT_COLUMNS)
+
+    db_dir = tmp_path / "db"
+    storage.save(transactions_df, imports_df, db_dir)
+    phases.save_projects([
+        phases.Project(project_id=1, name="2026 Trip", start_date=date(2026, 1, 1), end_date=date(2026, 12, 31)),
+    ], db_dir)
+    phases.save_phases([
+        phases.Phase(phase_id=1, project_id=1, name="Thailand", start_date=date(2026, 1, 16), end_date=date(2026, 2, 26)),
+    ], db_dir)
+
+    monkeypatch.setenv("SPOTON_DB_DIR", str(db_dir))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    assert not at.exception
+    assert any("1 processed by the bank" in w.value for w in at.markdown)
+    assert not any("1 unresolved" in w.value for w in at.markdown)
+    assert any("processed by the bank" in c.value for c in at.caption)
+
+
+def test_add_phase_form_persists_and_triggers_confirmation(seeded_db, monkeypatch):
+    monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.text_input(key="new_phase_name").set_value("Vietnam")
+    at.selectbox(key="new_phase_project_id").set_value(1)
+    at.date_input(key="new_phase_start").set_value(date(2026, 2, 27))
+    at.date_input(key="new_phase_end").set_value(date(2026, 3, 10))
+
+    submit = next(b for b in at.button if b.label == "Add phase")
+    submit.click().run()
+
+    assert not at.exception
+    assert any(p.name == "Vietnam" for p in phases.load_phases(seeded_db))
+    # The dialog-trigger flag is set then popped within the same rerun
+    # cascade st.rerun() causes after a successful submit — confirms the
+    # confirmation dialog's code path runs without error. AppTest has no
+    # real frontend, so the modal's on-screen appearance, its
+    # click-outside-to-close behavior, and the form's clear_on_submit
+    # field reset (implemented frontend-side) aren't verifiable here.
+    assert "phase_added_details" not in at.session_state
+
+
+def test_add_phase_form_rejects_start_after_end(seeded_db, monkeypatch):
+    monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.text_input(key="new_phase_name").set_value("Bad Phase")
+    at.selectbox(key="new_phase_project_id").set_value(1)
+    at.date_input(key="new_phase_start").set_value(date(2026, 3, 1))
+    at.date_input(key="new_phase_end").set_value(date(2026, 1, 1))
+
+    submit = next(b for b in at.button if b.label == "Add phase")
+    submit.click().run()
+
+    assert not at.exception
+    assert any("Start date must be on or before end date" in e.value for e in at.error)
+    assert not any(p.name == "Bad Phase" for p in phases.load_phases(seeded_db))
+
+
+def test_adding_a_phase_reflects_immediately_without_a_page_reload(tmp_path, monkeypatch):
+    # Regression test: adding a phase used to leave a covered but
+    # already-rendered transaction row's phase selectbox holding its old
+    # (pre-phase) session_state value. On the next render its stale value
+    # no longer matched the freshly recomputed phase_id, which
+    # _render_transaction_rows misread as the user manually clearing the
+    # phase — silently writing a (0, 0) "unassigned" override onto the
+    # very row the new phase was meant to cover, and requiring a full
+    # browser reload (which wipes session_state) to see the real state.
+    transactions_df = pd.DataFrame([{
+        "project_id": 0, "phase_id": 0, "phase_confidence": 0.0, "transaction_id": 1,
+        "date": datetime(2026, 3, 10), "original_amount": 100.0, "original_currency": "ILS",
+        "charged_amount": 100.0, "charged_currency": "ILS", "business_name": "STORE A",
+        "is_cash": False, "import_id": 1, "credit_card_enum": 0, "source_row_number": 1,
+    }], columns=TRANSACTION_COLUMNS)
+    imports_df = pd.DataFrame([{
+        "import_id": 1, "provider_id": 0, "statement_period": "2026-03",
+        "raw_file": "cal/2026/03.xlsx", "imported_at": "2026-03-01T00:00:00",
+        "status": "valid", "error_message": pd.NA, "superseded_by": pd.NA, "deleted_at": pd.NA,
+    }], columns=IMPORT_COLUMNS)
+
+    db_dir = tmp_path / "db"
+    storage.save(transactions_df, imports_df, db_dir)
+    phases.save_projects([
+        phases.Project(project_id=1, name="2026 Trip", start_date=date(2026, 1, 1), end_date=date(2026, 12, 31)),
+    ], db_dir)
+    phases.save_phases([], db_dir)
+
+    monkeypatch.setenv("SPOTON_DB_DIR", str(db_dir))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    # STORE A's row selectbox renders once here, unassigned, before
+    # Vietnam exists — this is what seeds the stale widget state.
+    assert not at.exception
+
+    at.text_input(key="new_phase_name").set_value("Vietnam")
+    at.selectbox(key="new_phase_project_id").set_value(1)
+    at.date_input(key="new_phase_start").set_value(date(2026, 3, 1))
+    at.date_input(key="new_phase_end").set_value(date(2026, 3, 20))
+
+    submit = next(b for b in at.button if b.label == "Add phase")
+    submit.click().run()
+
+    assert not at.exception
+    # No phantom override was written for STORE A.
+    assert phases.load_overrides(db_dir) == {}
+    # The transaction shows as Vietnam-assigned immediately, in the same
+    # rerun that added the phase — no extra interaction or reload needed.
+    assert at.metric[0].value == "100.00 NIS"
