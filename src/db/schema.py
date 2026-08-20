@@ -51,3 +51,13 @@ OVERRIDE_COLUMNS = [
     "created_at",
     "note",
 ]
+
+AMOUNT_OVERRIDE_COLUMNS = [
+    "provider_id",
+    "statement_period",
+    "source_row_number",
+    "charged_amount",
+    "charged_currency",
+    "note",
+    "created_at",
+]

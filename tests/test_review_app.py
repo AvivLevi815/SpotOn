@@ -7,7 +7,7 @@ from streamlit.testing.v1 import AppTest
 
 from src.db import storage
 from src.db.schema import IMPORT_COLUMNS, TRANSACTION_COLUMNS
-from src.domain import phases
+from src.domain import amount_overrides, phases
 
 APP_PATH = Path(__file__).resolve().parents[1] / "src" / "ui" / "review_app.py"
 
@@ -244,6 +244,100 @@ def test_phase_row_flags_pending_transactions_distinctly(tmp_path, monkeypatch):
     assert not at.exception
     assert any("1 processed by the bank" in w.value for w in at.markdown)
     assert not any("1 unresolved" in w.value for w in at.markdown)
+    assert any("processed by the bank" in c.value for c in at.caption)
+
+
+@pytest.fixture
+def pending_transaction_db(tmp_path):
+    # A bank-pending transaction (NaN charged_amount, see fx.is_pending)
+    # is exactly the motivating case for manual amount correction: the
+    # bank settles it days later, and the true charged amount needs to
+    # be entered by hand until the statement is re-ingested.
+    transactions_df = pd.DataFrame([{
+        "project_id": 1, "phase_id": 1, "phase_confidence": 1.0, "transaction_id": 1,
+        "date": datetime(2026, 9, 5), "original_amount": 66.96, "original_currency": "AUD",
+        "charged_amount": float("nan"), "charged_currency": "AUD", "business_name": "FLIXBUS AUSTRALIA",
+        "is_cash": False, "import_id": 1, "credit_card_enum": 0, "source_row_number": 6,
+    }], columns=TRANSACTION_COLUMNS)
+    imports_df = pd.DataFrame([{
+        "import_id": 1, "provider_id": 0, "statement_period": "2026-09",
+        "raw_file": "cal/2026/09.xlsx", "imported_at": "2026-09-01T00:00:00",
+        "status": "valid", "error_message": pd.NA, "superseded_by": pd.NA, "deleted_at": pd.NA,
+    }], columns=IMPORT_COLUMNS)
+
+    db_dir = tmp_path / "db"
+    storage.save(transactions_df, imports_df, db_dir)
+    phases.save_projects([
+        phases.Project(project_id=1, name="2026 Trip", start_date=date(2026, 1, 1), end_date=date(2026, 12, 31)),
+    ], db_dir)
+    phases.save_phases([
+        phases.Phase(phase_id=1, project_id=1, name="Australia", start_date=date(2026, 9, 1), end_date=date(2026, 10, 15)),
+    ], db_dir)
+
+    return db_dir
+
+
+def test_edit_amount_dialog_opens_with_the_current_value(pending_transaction_db, monkeypatch):
+    # Only the dialog opening + its pre-filled defaults are checked here.
+    # AppTest re-executes the whole script on every .run() rather than
+    # simulating a real browser's fragment-scoped dialog reruns, so a
+    # click-through Save/Revert flow inside the dialog can't be driven
+    # reliably through this harness — the same limitation already
+    # accepted for the Upload page's "remove file" confirmation dialog.
+    # The underlying save/revert logic itself is covered directly in
+    # tests/test_amount_overrides.py, and its effect on the loaded page
+    # is covered by the two tests below (which apply the override
+    # directly rather than via simulated clicks).
+    monkeypatch.setenv("SPOTON_DB_DIR", str(pending_transaction_db))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    edit_btn = next(b for b in at.button if b.key == "edit_amount_btn_1")
+    edit_btn.click().run()
+
+    assert not at.exception
+    # NaN isn't a usable number_input default; starts at 0 instead.
+    assert at.number_input(key="edit_amount_value_1").value == 0.0
+    assert at.selectbox(key="edit_amount_currency_1").value == "AUD"
+    # Not yet overridden, so there is nothing to revert to.
+    assert not any(b.label == "Revert to parsed value" for b in at.button)
+
+
+def test_saved_amount_override_is_reflected_on_the_page(pending_transaction_db, monkeypatch):
+    monkeypatch.setenv("SPOTON_DB_DIR", str(pending_transaction_db))
+    amount_overrides.upsert_amount_override(
+        pending_transaction_db, provider_id=0, statement_period="2026-09", source_row_number=6,
+        charged_amount=200.0, charged_currency="ILS", note="bank confirmed",
+    )
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    assert not at.exception
+    assert at.metric[0].value == "200.00 NIS"
+    assert any("bank confirmed" in c.value for c in at.caption)
+    assert any("✎" in w.value for w in at.markdown)
+
+
+def test_reverted_amount_override_falls_back_to_the_parsed_value(pending_transaction_db, monkeypatch):
+    monkeypatch.setenv("SPOTON_DB_DIR", str(pending_transaction_db))
+    amount_overrides.upsert_amount_override(
+        pending_transaction_db, provider_id=0, statement_period="2026-09", source_row_number=6,
+        charged_amount=200.0, charged_currency="ILS",
+    )
+    amount_overrides.delete_amount_override(
+        pending_transaction_db, provider_id=0, statement_period="2026-09", source_row_number=6,
+    )
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    assert not at.exception
+    # Back to bank-pending: transactions.csv's own charged_amount (NaN)
+    # was never touched by the override, so reverting needs nothing more
+    # than deleting the correction row.
+    assert at.metric[0].value == "0.00 NIS"
     assert any("processed by the bank" in c.value for c in at.caption)
 
 
