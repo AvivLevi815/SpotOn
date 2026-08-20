@@ -98,26 +98,42 @@ def apply_amount_overrides(
     """
     Overlays charged_amount/charged_currency with any matching manual
     correction, adding is_amount_overridden and amount_override_note
-    columns. effective_df must already carry provider_id and
-    statement_period (e.g. from phases.apply_overrides's merge).
+    columns. Also keeps the pre-overlay values under
+    parsed_charged_amount/parsed_charged_currency — transactions.csv is
+    never modified by a correction, so these are always the true
+    original, useful for showing what a correction changed (e.g. the
+    revert control) without a second read of transactions.csv.
+    effective_df must already carry provider_id and statement_period
+    (e.g. from phases.apply_overrides's merge).
     """
+
+    RESULT_COLUMNS = [
+        "charged_amount", "charged_currency", "is_amount_overridden",
+        "amount_override_note", "parsed_charged_amount", "parsed_charged_currency",
+    ]
 
     if effective_df.empty:
         effective_df = effective_df.copy()
         effective_df["is_amount_overridden"] = pd.Series(dtype=bool)
         effective_df["amount_override_note"] = pd.Series(dtype=object)
+        effective_df["parsed_charged_amount"] = pd.Series(dtype=float)
+        effective_df["parsed_charged_currency"] = pd.Series(dtype=object)
         return effective_df
 
     def _resolve(row) -> pd.Series:
         key = (row["provider_id"], row["statement_period"], row["source_row_number"])
         override = amount_overrides.get(key)
+        parsed_amount = row["charged_amount"]
+        parsed_currency = row["charged_currency"]
 
         if override is None:
             return pd.Series({
-                "charged_amount": row["charged_amount"],
-                "charged_currency": row["charged_currency"],
+                "charged_amount": parsed_amount,
+                "charged_currency": parsed_currency,
                 "is_amount_overridden": False,
                 "amount_override_note": None,
+                "parsed_charged_amount": parsed_amount,
+                "parsed_charged_currency": parsed_currency,
             })
 
         charged_amount, charged_currency, note = override
@@ -126,10 +142,12 @@ def apply_amount_overrides(
             "charged_currency": charged_currency,
             "is_amount_overridden": True,
             "amount_override_note": note,
+            "parsed_charged_amount": parsed_amount,
+            "parsed_charged_currency": parsed_currency,
         })
 
     resolved = effective_df.apply(_resolve, axis=1)
     effective_df = effective_df.copy()
-    effective_df[["charged_amount", "charged_currency", "is_amount_overridden", "amount_override_note"]] = resolved
+    effective_df[RESULT_COLUMNS] = resolved
 
     return effective_df

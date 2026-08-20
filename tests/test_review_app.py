@@ -301,7 +301,27 @@ def test_edit_amount_dialog_opens_with_the_current_value(pending_transaction_db,
     assert at.number_input(key="edit_amount_value_1").value == 0.0
     assert at.selectbox(key="edit_amount_currency_1").value == "AUD"
     # Not yet overridden, so there is nothing to revert to.
-    assert not any(b.label == "Revert to parsed value" for b in at.button)
+    assert not any(b.label == "Revert to original value" for b in at.button)
+
+
+def test_edit_amount_dialog_shows_the_original_value_when_overridden(pending_transaction_db, monkeypatch):
+    monkeypatch.setenv("SPOTON_DB_DIR", str(pending_transaction_db))
+    amount_overrides.upsert_amount_override(
+        pending_transaction_db, provider_id=0, statement_period="2026-09", source_row_number=6,
+        charged_amount=200.0, charged_currency="ILS",
+    )
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    edit_btn = next(b for b in at.button if b.key == "edit_amount_btn_1")
+    edit_btn.click().run()
+
+    assert not at.exception
+    assert any(b.label == "Revert to original value" for b in at.button)
+    # The parsed value (NaN charged_amount, pending) is what "original"
+    # means here, not the 200.0 ILS correction currently in effect.
+    assert any("nan AUD" in c.value for c in at.caption)
 
 
 def test_saved_amount_override_is_reflected_on_the_page(pending_transaction_db, monkeypatch):

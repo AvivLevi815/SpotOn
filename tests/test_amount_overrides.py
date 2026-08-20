@@ -107,6 +107,11 @@ def test_apply_overlays_matching_override():
     assert row["charged_currency"] == "AUD"
     assert bool(row["is_amount_overridden"]) is True
     assert row["amount_override_note"] == "settled"
+    # The pre-overlay (parsed) value is preserved separately, since
+    # transactions.csv itself was never modified by the correction — this
+    # is what lets the UI show "what it originally was" next to revert.
+    assert row["parsed_charged_amount"] != row["parsed_charged_amount"]  # NaN
+    assert row["parsed_charged_currency"] == "AUD"
 
 
 def test_apply_leaves_non_overridden_rows_untouched():

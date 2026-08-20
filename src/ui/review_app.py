@@ -252,7 +252,8 @@ def _render_edit_amount_dialog(row):
         # Reverting just deletes the correction row — transactions.csv's
         # parsed value was never touched, so there's no separate
         # "original" to restore from; only ever the one it always was.
-        if st.button("Revert to parsed value", key=f"edit_amount_revert_{transaction_id}"):
+        st.caption(f"Original: `{row['parsed_charged_amount']:.2f} {row['parsed_charged_currency']}`")
+        if st.button("Revert to original value", key=f"edit_amount_revert_{transaction_id}"):
             amount_overrides.delete_amount_override(DB_DIR, provider_id, statement_period, source_row_number)
             st.rerun()
 
