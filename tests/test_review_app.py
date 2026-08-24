@@ -121,6 +121,83 @@ def test_prev_year_button_switches_year_and_defaults_to_its_latest_month(seeded_
     assert not at.button(key="next_year").disabled
 
 
+def test_phase_filter_disables_months_with_no_data_for_that_phase(seeded_db, monkeypatch):
+    monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.selectbox(key="review_phase_filter").set_value(1)  # Thailand
+    at.run()
+
+    assert not at.exception
+    # STORE A (Feb 2026) is the only Thailand-phase transaction.
+    assert not at.button(key="monthpick_2026_2").disabled
+    # Default view (May 2026, latest month) has no Thailand data.
+    assert at.button(key="monthpick_2026_5").disabled
+
+
+def test_phase_filter_does_not_move_the_current_month(seeded_db, monkeypatch):
+    # "The existing view persists": switching the filter must not jump
+    # the calendar to wherever the new filter's data happens to be — it
+    # only disables/dims months, leaving navigation untouched.
+    monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+    assert any("May 2026" in c.value for c in at.caption)
+
+    at.selectbox(key="review_phase_filter").set_value(1)  # Thailand: no May 2026 data
+    at.run()
+
+    assert not at.exception
+    assert any("May 2026" in c.value for c in at.caption)
+    # Filtered to Thailand, May 2026 (STORE B, unassigned) has none.
+    assert any("0 transaction(s) in May 2026" in c.value for c in at.caption)
+
+
+def test_no_phase_filter_shows_only_unassigned_transactions(seeded_db, monkeypatch):
+    monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.selectbox(key="review_phase_filter").set_value(0)  # No phase
+    at.run()
+
+    assert not at.exception
+    assert any("1 transaction(s) in May 2026" in c.value for c in at.caption)
+    # Feb 2026 (STORE A, assigned to Thailand) has no unassigned rows.
+    assert at.button(key="monthpick_2026_2").disabled
+
+
+def test_phase_filter_disables_year_navigation_into_an_empty_year(seeded_db, monkeypatch):
+    # 2025 (STORE C, Nov) has no Thailand-phase data at all — the «
+    # arrow that would navigate there must be disabled too, not just
+    # the month buttons within a year that's already displayed.
+    monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.selectbox(key="review_phase_filter").set_value(1)  # Thailand
+    at.run()
+
+    assert not at.exception
+    assert at.button(key="prev_year").disabled
+
+
+def test_all_phases_filter_leaves_every_month_enabled(seeded_db, monkeypatch):
+    monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    assert at.selectbox(key="review_phase_filter").value == "all"
+    assert not at.button(key="monthpick_2026_2").disabled
+    assert not at.button(key="monthpick_2026_5").disabled
+
+
 def test_summary_metric_stays_global_regardless_of_selected_month(seeded_db, monkeypatch):
     monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
 

@@ -128,20 +128,32 @@ def _unresolved_reason(pending_count: int, unresolved_count: int) -> str:
 
 MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
-# Scopes font-size rules to just the month-picker buttons via Streamlit's
-# key-based container CSS classes (st-key-<key>) — a supported, stable
-# way to style specific widgets, not fragile DOM scraping. Every month
-# button's wrapping container key starts with "monthbtn_"; the currently
-# selected one additionally starts with "monthbtn_sel_", so it gets the
-# larger/bolder rule on top of the shared one. Color comes from st.button's
-# native type="primary" (theme accent) vs "secondary", not custom CSS, so
-# it stays correct in both light and dark themes.
+# Scopes font-size/dimming rules to just the month-picker buttons via
+# Streamlit's key-based container CSS classes (st-key-<key>) — a
+# supported, stable way to style specific widgets, not fragile DOM
+# scraping. Every month button's wrapping container key starts with
+# "monthbtn_"; the currently selected one additionally contains "_sel_",
+# so it gets the larger/bolder rule on top of the shared one. A month
+# with no data for the active phase filter additionally contains
+# "_empty_", getting the dimmed rule regardless of selected state — a
+# month can be both "currently viewed" and "empty for this filter" at
+# once if the filter changed after landing on it. Selected-state color
+# comes from st.button's native type="primary" (theme accent) vs
+# "secondary", not custom CSS, so it stays correct in both light and
+# dark themes.
 MONTH_PICKER_CSS = """
 <style>
 div[class*="st-key-monthbtn_"] button { font-size: 1rem; }
 div[class*="st-key-monthbtn_sel_"] button { font-size: 1.5rem; font-weight: 700; }
+div[class*="st-key-monthbtn_"][class*="_empty_"] button { opacity: 0.35; filter: grayscale(70%); }
 </style>
 """
+
+# Sentinel selectbox option value for "no phase filter" — distinct from
+# phase_id 0, which means "No phase" (unassigned) and is a real,
+# selectable filter target in its own right (e.g. to review transactions
+# nothing has been assigned to yet).
+PHASE_FILTER_ALL = "all"
 
 
 def _periods_by_year(available_periods: list[str]) -> dict[int, list[int]]:
@@ -154,7 +166,25 @@ def _periods_by_year(available_periods: list[str]) -> dict[int, list[int]]:
     return by_year
 
 
-def _render_month_picker(effective_df) -> str | None:
+def _render_phase_filter(phases_list) -> int | None:
+    """"By phase" filter above the month picker. Returns the selected phase_id, 0 for "No phase", or None for "All phases" (no filtering)."""
+
+    options = {PHASE_FILTER_ALL: "All phases", 0: "No phase"}
+    options.update({p.phase_id: p.name for p in phases_list})
+
+    selected = st.selectbox(
+        "By phase", options=list(options.keys()), format_func=lambda k: options[k],
+        key="review_phase_filter",
+    )
+
+    return None if selected == PHASE_FILTER_ALL else selected
+
+
+def _year_has_periods(year: int, periods: set[str]) -> bool:
+    return any(period.startswith(f"{year}-") for period in periods)
+
+
+def _render_month_picker(effective_df, phase_filter: int | None) -> str | None:
     """
     A year row («/» navigation, each disabled at its respective end)
     followed by a row of that year's available months — the selected
@@ -162,6 +192,13 @@ def _render_month_picker(effective_df) -> str | None:
     replacing an endless single list. The selection lives in
     st.session_state so it survives reruns (e.g. after editing a
     transaction's phase) instead of resetting on every interaction.
+
+    The set of years/months shown is always every one with data across
+    the whole dataset, regardless of phase_filter — filtering here only
+    disables and dims whichever of those have no data for the selected
+    phase, rather than removing them, so the calendar's shape doesn't
+    shift under the user as they switch filters and the current
+    position (year/month) is never reset by a filter change.
     """
 
     if effective_df.empty:
@@ -180,30 +217,46 @@ def _render_month_picker(effective_df) -> str | None:
         st.session_state.review_month = months_this_year[-1]
     month = st.session_state.review_month
 
+    if phase_filter is None:
+        periods_with_phase_data = set(available_periods)
+    else:
+        phase_df = effective_df[effective_df["phase_id"] == phase_filter]
+        periods_with_phase_data = set(phase_df["date"].dt.strftime("%Y-%m").unique())
+
     st.markdown(MONTH_PICKER_CSS, unsafe_allow_html=True)
 
     col_prev, col_year, col_next = st.columns([1, 4, 1])
     with col_prev:
-        if st.button("«", disabled=(year == years[0]), key="prev_year"):
-            st.session_state.review_year = years[years.index(year) - 1]
+        at_start = year == years[0]
+        prev_year = None if at_start else years[years.index(year) - 1]
+        prev_disabled = at_start or not _year_has_periods(prev_year, periods_with_phase_data)
+        if st.button("«", disabled=prev_disabled, key="prev_year"):
+            st.session_state.review_year = prev_year
             st.rerun()
     with col_year:
-        st.markdown(f"<h3 style='text-align:center;margin:0;'>{year}</h3>", unsafe_allow_html=True)
+        year_color = "" if _year_has_periods(year, periods_with_phase_data) else f"color:{NO_PHASE_COLOR};"
+        st.markdown(f"<h3 style='text-align:center;margin:0;{year_color}'>{year}</h3>", unsafe_allow_html=True)
     with col_next:
-        if st.button("»", disabled=(year == years[-1]), key="next_year"):
-            st.session_state.review_year = years[years.index(year) + 1]
+        at_end = year == years[-1]
+        next_year = None if at_end else years[years.index(year) + 1]
+        next_disabled = at_end or not _year_has_periods(next_year, periods_with_phase_data)
+        if st.button("»", disabled=next_disabled, key="next_year"):
+            st.session_state.review_year = next_year
             st.rerun()
 
     month_cols = st.columns(len(months_this_year))
     for col, m in zip(month_cols, months_this_year):
         is_selected = m == month
+        has_phase_data = f"{year}-{m:02d}" in periods_with_phase_data
         with col:
-            with st.container(key=f"monthbtn_{'sel' if is_selected else 'opt'}_{year}_{m}"):
+            container_key = f"monthbtn_{'sel' if is_selected else 'opt'}_{'full' if has_phase_data else 'empty'}_{year}_{m}"
+            with st.container(key=container_key):
                 if st.button(
                     MONTH_ABBR[m - 1],
                     key=f"monthpick_{year}_{m}",
                     type="primary" if is_selected else "secondary",
                     use_container_width=True,
+                    disabled=not has_phase_data,
                 ):
                     st.session_state.review_month = m
                     st.rerun()
@@ -414,11 +467,15 @@ def main():
     _render_summary(effective_df, phases_list)
     st.divider()
 
-    selected_period = _render_month_picker(effective_df)
+    phase_filter = _render_phase_filter(phases_list)
+
+    selected_period = _render_month_picker(effective_df, phase_filter)
     if selected_period is None:
         st.caption("No active transactions yet.")
     else:
         month_df = effective_df[effective_df["date"].dt.strftime("%Y-%m") == selected_period]
+        if phase_filter is not None:
+            month_df = month_df[month_df["phase_id"] == phase_filter]
         st.caption(f"{len(month_df)} transaction(s) in {_period_label(selected_period)}")
         _render_transaction_rows(month_df, phases_list)
 
