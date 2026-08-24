@@ -1,0 +1,308 @@
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+
+from src.db import storage
+from src.db.schema import (
+    COMPONENT_TRANSACTION_LINK_COLUMNS,
+    COST_COMPONENT_COLUMNS,
+    ROUTE_COLUMNS,
+    SCENARIO_COLUMNS,
+)
+from src.domain import amount_overrides, fx
+
+COST_SOURCES = ["estimate", "fixed"]
+
+# Every scenario type this screen understands. A scenario created via a +
+# tile always starts as this generic type and can be changed afterward.
+SCENARIO_TYPES: dict[str, str] = {
+    "flight": "Flight",
+    "ferry": "Ferry / sail",
+    "daily_travel": "Destination",
+}
+
+# What a scenario of each type is pre-populated with: just ONE starter
+# component (its first suggestion) rather than a full set — the user adds
+# more as needed rather than facing several pre-filled boxes at once. A car
+# rental (or a van rental, or hike-specific gear) isn't its own scenario
+# type — it's just a component a user can add (by name, via the "Add a
+# component" form) to whichever scenario it belongs to.
+DEFAULT_COMPONENT_NAMES: dict[str, list[str]] = {
+    "flight": ["Fare"],
+    "ferry": ["Passenger fare", "Vehicle fare"],
+    "daily_travel": ["Accommodation", "Food", "Local transport", "Attractions"],
+}
+
+# Types a duration in days is actually meaningful for (a flight has no
+# "how many days" question) — purely a UI enable/disable signal now, not
+# tied to any cost calculation (components are flat overall amounts).
+TYPES_WITH_DURATION: set[str] = {"daily_travel"}
+
+# Gap left between order_index values so there's always room to insert a
+# new scenario between two existing ones (midpoint) without running out
+# of precision after a handful of inserts in the same gap.
+ORDER_INDEX_GAP = 1000.0
+
+
+@dataclass(frozen=True)
+class Route:
+    route_id: int
+    name: str
+    notes: str
+    num_travelers: int
+
+
+@dataclass(frozen=True)
+class Scenario:
+    scenario_id: int
+    route_id: int
+    order_index: float  # sequence position — what "+" insertion targets; independent of start_date
+    type: str
+    label: str
+    start_date: date  # display-only now; doesn't drive ordering
+    duration_days: int | None
+    places: str | None
+
+
+@dataclass(frozen=True)
+class CostComponent:
+    component_id: int
+    scenario_id: int
+    name: str
+    cost_source: str  # one of COST_SOURCES
+    manual_price: float  # NIS, only meaningful when cost_source == "fixed" — see component_cost()
+    budget_cost: float  # only meaningful when cost_source == "estimate"
+    comfort_cost: float
+    luxury_cost: float
+    researched_date: date | None
+
+
+@dataclass(frozen=True)
+class TransactionLink:
+    link_id: int
+    component_id: int
+    transaction_id: int
+
+
+# ---------------------------------------------------------------------
+# Load / save — same shape as src/domain/phases.py: [] / empty frame if
+# the CSV doesn't exist yet, whole-list save (no per-row upsert, since
+# these are edited as a full form rather than keyed corrections).
+# ---------------------------------------------------------------------
+
+def load_routes(db_dir: Path) -> list[Route]:
+    path = db_dir / "routes.csv"
+    if not path.exists():
+        return []
+
+    # Backfills any column added to the schema after this file was last
+    # written (same reasoning as storage.load() for transactions.csv), so
+    # an older db/ doesn't crash with an AttributeError on the missing
+    # column — it just reads back as NaN, same as an unset optional field.
+    df = pd.read_csv(path).reindex(columns=ROUTE_COLUMNS)
+    return [
+        Route(
+            route_id=int(row.route_id), name=row.name, notes="" if pd.isna(row.notes) else row.notes,
+            num_travelers=int(row.num_travelers),
+        )
+        for row in df.itertuples()
+    ]
+
+
+def save_routes(routes: list[Route], db_dir: Path) -> None:
+    rows = [
+        {"route_id": r.route_id, "name": r.name, "notes": r.notes, "num_travelers": r.num_travelers}
+        for r in routes
+    ]
+    db_dir.mkdir(parents=True, exist_ok=True)
+    storage.atomic_write_csv(pd.DataFrame(rows, columns=ROUTE_COLUMNS), db_dir / "routes.csv")
+
+
+def load_scenarios(db_dir: Path) -> list[Scenario]:
+    path = db_dir / "scenarios.csv"
+    if not path.exists():
+        return []
+
+    df = pd.read_csv(path).reindex(columns=SCENARIO_COLUMNS)
+    return [
+        Scenario(
+            scenario_id=int(row.scenario_id), route_id=int(row.route_id), order_index=float(row.order_index),
+            type=row.type, label=row.label, start_date=date.fromisoformat(row.start_date),
+            duration_days=None if pd.isna(row.duration_days) else int(row.duration_days),
+            places=None if pd.isna(row.places) else row.places,
+        )
+        for row in df.itertuples()
+    ]
+
+
+def save_scenarios(scenarios: list[Scenario], db_dir: Path) -> None:
+    rows = [
+        {
+            "scenario_id": s.scenario_id, "route_id": s.route_id, "order_index": s.order_index,
+            "type": s.type, "label": s.label, "start_date": s.start_date.isoformat(),
+            "duration_days": s.duration_days, "places": s.places,
+        }
+        for s in scenarios
+    ]
+    db_dir.mkdir(parents=True, exist_ok=True)
+    storage.atomic_write_csv(pd.DataFrame(rows, columns=SCENARIO_COLUMNS), db_dir / "scenarios.csv")
+
+
+def load_cost_components(db_dir: Path) -> list[CostComponent]:
+    path = db_dir / "scenario_cost_components.csv"
+    if not path.exists():
+        return []
+
+    df = pd.read_csv(path).reindex(columns=COST_COMPONENT_COLUMNS)
+    return [
+        CostComponent(
+            component_id=int(row.component_id), scenario_id=int(row.scenario_id), name=row.name,
+            cost_source=row.cost_source, manual_price=float(row.manual_price),
+            budget_cost=float(row.budget_cost), comfort_cost=float(row.comfort_cost), luxury_cost=float(row.luxury_cost),
+            researched_date=None if pd.isna(row.researched_date) else date.fromisoformat(row.researched_date),
+        )
+        for row in df.itertuples()
+    ]
+
+
+def save_cost_components(components: list[CostComponent], db_dir: Path) -> None:
+    rows = [
+        {
+            "component_id": c.component_id, "scenario_id": c.scenario_id, "name": c.name,
+            "cost_source": c.cost_source, "manual_price": c.manual_price,
+            "budget_cost": c.budget_cost, "comfort_cost": c.comfort_cost, "luxury_cost": c.luxury_cost,
+            "researched_date": c.researched_date.isoformat() if c.researched_date else None,
+        }
+        for c in components
+    ]
+    db_dir.mkdir(parents=True, exist_ok=True)
+    storage.atomic_write_csv(pd.DataFrame(rows, columns=COST_COMPONENT_COLUMNS), db_dir / "scenario_cost_components.csv")
+
+
+def load_transaction_links(db_dir: Path) -> list[TransactionLink]:
+    path = db_dir / "component_transaction_links.csv"
+    if not path.exists():
+        return []
+
+    df = pd.read_csv(path).reindex(columns=COMPONENT_TRANSACTION_LINK_COLUMNS)
+    return [
+        TransactionLink(link_id=int(row.link_id), component_id=int(row.component_id), transaction_id=int(row.transaction_id))
+        for row in df.itertuples()
+    ]
+
+
+def save_transaction_links(links: list[TransactionLink], db_dir: Path) -> None:
+    rows = [
+        {"link_id": l.link_id, "component_id": l.component_id, "transaction_id": l.transaction_id}
+        for l in links
+    ]
+    db_dir.mkdir(parents=True, exist_ok=True)
+    storage.atomic_write_csv(pd.DataFrame(rows, columns=COMPONENT_TRANSACTION_LINK_COLUMNS), db_dir / "component_transaction_links.csv")
+
+
+def load_priceable_transactions(db_dir: Path) -> pd.DataFrame:
+    """
+    Active transactions (manual amount corrections applied), trimmed to
+    the columns useful for searching/linking a component to real spend and
+    computing its actual NIS cost. Doesn't need phase data — a component
+    can be linked to a transaction regardless of what phase it's assigned
+    to.
+    """
+
+    active_df = storage.load_active_transactions(db_dir)
+    _, imports_df = storage.load(db_dir)
+
+    merged = active_df.merge(
+        imports_df[["import_id", "provider_id", "statement_period"]], on="import_id", how="left",
+    )
+    overrides = amount_overrides.load_amount_overrides(db_dir)
+    effective = amount_overrides.apply_amount_overrides(merged, overrides)
+
+    return effective[["transaction_id", "date", "business_name", "charged_amount", "charged_currency"]]
+
+
+# ---------------------------------------------------------------------
+# Cost computation
+# ---------------------------------------------------------------------
+
+def linked_transactions_total_nis(transaction_ids: list[int], transactions_df: pd.DataFrame) -> tuple[float, int]:
+    """
+    Sums fx.to_nis() over the linked rows found in transactions_df.
+    Returns (total_nis, unresolved_count) — a row that's bank-pending or
+    has no exchange rate for its date is excluded from the sum but
+    counted, so the caller can flag "actual cost is still partial"
+    instead of silently under-reporting it as a lower total.
+    """
+
+    total = 0.0
+    unresolved = 0
+
+    for transaction_id in transaction_ids:
+        matches = transactions_df.loc[transactions_df["transaction_id"] == transaction_id]
+        if matches.empty:
+            continue
+
+        nis = fx.to_nis(matches.iloc[0])
+        if nis is None:
+            unresolved += 1
+        else:
+            total += nis
+
+    return total, unresolved
+
+
+def component_cost(component: CostComponent, linked_transaction_ids: list[int], priceable_transactions_df: pd.DataFrame) -> dict:
+    """
+    Resolves one component's contribution to budget/comfort/luxury, plus
+    "booked" — its contribution to what's actually known/paid right now.
+    A "fixed" component (booked/known) contributes the same number to all
+    four — any linked real transaction(s) plus its own manual_price,
+    combined (e.g. a flight already charged, linked, plus a manual price
+    for a deposit paid separately). An "estimate" component ("price
+    unknown") contributes its own researched budget/comfort/luxury
+    numbers, which start at 0 until filled in later by the estimator —
+    there's no user-facing entry for these three numbers — but never
+    contributes to "booked", since nothing is actually known/paid for it
+    yet. The UI only surfaces "booked" today; budget/comfort/luxury are
+    kept for when the estimator is wired up.
+    """
+
+    if component.cost_source == "fixed":
+        transactions_total, unresolved = linked_transactions_total_nis(linked_transaction_ids, priceable_transactions_df)
+        total = transactions_total + component.manual_price
+        return {"budget": total, "comfort": total, "luxury": total, "booked": total, "unresolved_count": unresolved}
+
+    return {
+        "budget": component.budget_cost, "comfort": component.comfort_cost, "luxury": component.luxury_cost,
+        "booked": 0.0, "unresolved_count": 0,
+    }
+
+
+def scenario_cost(
+    components: list[CostComponent], links_by_component: dict[int, list[int]], priceable_transactions_df: pd.DataFrame,
+) -> dict:
+    """A scenario's totals are just the sum of its components' own contributions — no scenario-level cost_source anymore."""
+
+    totals = {"budget": 0.0, "comfort": 0.0, "luxury": 0.0, "booked": 0.0, "unresolved_count": 0}
+    for component in components:
+        linked_ids = links_by_component.get(component.component_id, [])
+        cc = component_cost(component, linked_ids, priceable_transactions_df)
+        totals["budget"] += cc["budget"]
+        totals["comfort"] += cc["comfort"]
+        totals["luxury"] += cc["luxury"]
+        totals["booked"] += cc["booked"]
+        totals["unresolved_count"] += cc["unresolved_count"]
+    return totals
+
+
+def route_totals(scenario_costs: list[dict]) -> dict[str, float]:
+    """Route's totals: a plain sum of every scenario's own budget/comfort/luxury/booked contribution."""
+
+    return {
+        "budget": sum(c["budget"] for c in scenario_costs),
+        "comfort": sum(c["comfort"] for c in scenario_costs),
+        "luxury": sum(c["luxury"] for c in scenario_costs),
+        "booked": sum(c["booked"] for c in scenario_costs),
+    }

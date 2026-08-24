@@ -61,3 +61,48 @@ AMOUNT_OVERRIDE_COLUMNS = [
     "note",
     "created_at",
 ]
+
+ROUTE_COLUMNS = [
+    "route_id",
+    "name",
+    "notes",
+    "num_travelers",
+]
+
+SCENARIO_COLUMNS = [
+    "scenario_id",
+    "route_id",
+    "order_index",
+    "type",
+    "label",
+    "start_date",
+    "duration_days",
+    "places",
+]
+
+# cost_source lives per component now, not per scenario — a scenario is
+# just a container; "I know the hotel cost, not the food cost" means two
+# components on the same scenario disagreeing on cost_source. manual_price
+# is the component's own known/paid amount (only meaningful when
+# cost_source == "fixed"); budget_cost/comfort_cost/luxury_cost are the
+# researched three-tier estimate (only meaningful when cost_source ==
+# "estimate" — i.e. the component is flagged "not booked yet"). There's no
+# "unit" anymore — every component is one flat overall amount, never
+# multiplied by duration or traveler count.
+COST_COMPONENT_COLUMNS = [
+    "component_id",
+    "scenario_id",
+    "name",
+    "cost_source",
+    "manual_price",
+    "budget_cost",
+    "comfort_cost",
+    "luxury_cost",
+    "researched_date",
+]
+
+COMPONENT_TRANSACTION_LINK_COLUMNS = [
+    "link_id",
+    "component_id",
+    "transaction_id",
+]
