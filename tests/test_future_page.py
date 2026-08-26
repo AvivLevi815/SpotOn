@@ -650,6 +650,62 @@ def test_flight_scenario_with_multiple_components_falls_back_to_the_list(seeded_
     assert any("Component names & prices" in w.value for w in at.markdown)
 
 
+def test_other_scenario_shows_a_simplified_price_field_with_a_cost_component(seeded_db):
+    # "Other" shares Flight's simple-price UI (see
+    # routes.TYPES_WITH_SIMPLE_PRICE_UI), just with a generic "Cost"
+    # component instead of "Fare".
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.button(key="add_scenario_btn_1_1_0").click().run()
+    new_scenario = next(s for s in routes.load_scenarios(seeded_db) if s.scenario_id != 1)
+    at.selectbox(key=f"scn_type_{new_scenario.scenario_id}").select("other").run()
+
+    assert not at.exception
+    cost = next(c for c in routes.load_cost_components(seeded_db) if c.scenario_id == new_scenario.scenario_id)
+    assert cost.name == "Cost"
+    assert any(cb.key == f"comp_notbooked_{cost.component_id}" for cb in at.checkbox)
+    assert not any(ti.key == f"comp_name_{cost.component_id}" for ti in at.text_input)
+    assert not any("Component names & prices" in w.value for w in at.markdown)
+
+
+def test_other_scenario_labels_start_date_plainly_and_hides_end_date(seeded_db):
+    # Unlike Flight, "Other" isn't a departure — the date field keeps its
+    # plain "Start date" label — but it still hides End date, same as
+    # Flight, since it's a single-day scenario too.
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.button(key="add_scenario_btn_1_1_0").click().run()
+    new_scenario = next(s for s in routes.load_scenarios(seeded_db) if s.scenario_id != 1)
+    at.selectbox(key=f"scn_type_{new_scenario.scenario_id}").select("other").run()
+
+    assert not at.exception
+    date_input = at.date_input(key=f"scn_date_{new_scenario.scenario_id}")
+    assert date_input.label == "Start date"
+    assert not any(di.key == f"scn_enddate_{new_scenario.scenario_id}" for di in at.date_input)
+
+
+def test_other_scenario_price_saves_correctly(seeded_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.button(key="add_scenario_btn_1_1_0").click().run()
+    new_scenario = next(s for s in routes.load_scenarios(seeded_db) if s.scenario_id != 1)
+    at.selectbox(key=f"scn_type_{new_scenario.scenario_id}").select("other").run()
+    cost = next(c for c in routes.load_cost_components(seeded_db) if c.scenario_id == new_scenario.scenario_id)
+
+    at.checkbox(key=f"comp_notbooked_{cost.component_id}").set_value(False)
+    at.run()
+    at.text_input(key=f"comp_price_{cost.component_id}").set_value("120")
+    at.button(key=f"scn_save_{new_scenario.scenario_id}").click().run()
+
+    assert not at.exception
+    updated = next(c for c in routes.load_cost_components(seeded_db) if c.component_id == cost.component_id)
+    assert updated.cost_source == "fixed"
+    assert updated.manual_price == 120.0
+
+
 def test_new_scenario_opens_expanded_in_edit_mode_immediately(seeded_db):
     at = AppTest.from_file(str(APP_PATH))
     at.run()

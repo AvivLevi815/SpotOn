@@ -333,19 +333,19 @@ def _render_scenario_type_picker(scenario: routes.Scenario, components: list[rou
             and components[0].researched_date is None
         ):
             _save_component(dataclasses.replace(components[0], name=new_defaults[0]))
-        elif type_ == "flight" and not components:
-            # A flight scenario's price is always backed by exactly one
-            # component (see _render_scenario_edit's flight-specific
-            # Price field, which needs something to bind to) — create a
-            # blank one if switching here left none at all, e.g. the
-            # starter had already been deleted before switching types.
+        elif type_ in routes.TYPES_WITH_SIMPLE_PRICE_UI and not components:
+            # A simple-price scenario's price is always backed by exactly
+            # one component (see _render_scenario_edit's simplified Price
+            # field, which needs something to bind to) — create a blank
+            # one if switching here left none at all, e.g. the starter had
+            # already been deleted before switching types.
             all_components = routes.load_cost_components(DB_DIR)
-            fare = routes.CostComponent(
+            component = routes.CostComponent(
                 component_id=_next_id(all_components, "component_id"), scenario_id=scenario.scenario_id,
-                name="Fare", cost_source="estimate", manual_price=0.0,
+                name=routes.DEFAULT_COMPONENT_NAMES[type_][0], cost_source="estimate", manual_price=0.0,
                 budget_cost=0.0, comfort_cost=0.0, luxury_cost=0.0, researched_date=None,
             )
-            routes.save_cost_components(all_components + [fare], DB_DIR)
+            routes.save_cost_components(all_components + [component], DB_DIR)
 
         st.session_state.pop(f"scn_enddate_{scenario.scenario_id}", None)
         st.rerun()
@@ -490,34 +490,33 @@ def _render_component_controls(component: routes.CostComponent, linked_ids: list
     return not_booked
 
 
-def _render_flight_fare_live_controls(fare_component: routes.CostComponent, linked_ids: list[int], priceable_df, links_all: list[routes.TransactionLink]) -> bool:
+def _render_simple_price_live_controls(component: routes.CostComponent, linked_ids: list[int], priceable_df, links_all: list[routes.TransactionLink]) -> bool:
     """
-    A flight scenario's fare is tracked as a single, always-present cost
-    component (see _render_scenario_type_picker), but none of the generic
-    per-component UI applies to it — no Name field (it's always "Fare"
-    under the hood, never shown), no delete button (a flight scenario
-    always has exactly one fare, not an optional list), no "Cost
-    components" heading. Only the "Price unknown" checkbox and the
-    transaction linker need to react live, same reasoning as
-    _render_component_controls; the price field itself lives in the form
-    below, right under Label. Returns the current not_booked state for
-    the form to use.
+    A simple-price scenario (see routes.TYPES_WITH_SIMPLE_PRICE_UI, e.g.
+    Flight or Other) is always backed by exactly one cost component (see
+    _render_scenario_type_picker), but none of the generic per-component
+    UI applies to it — no Name field, no delete button (there's exactly
+    one component, not an optional list), no "Cost components" heading.
+    Only the "Price unknown" checkbox and the transaction linker need to
+    react live, same reasoning as _render_component_controls; the price
+    field itself lives in the form below, right under Label. Returns the
+    current not_booked state for the form to use.
     """
 
-    not_booked = _component_not_booked(fare_component)
+    not_booked = _component_not_booked(component)
 
     if not not_booked:
-        _render_component_transaction_linker(fare_component, linked_ids, priceable_df, links_all)
+        _render_component_transaction_linker(component, linked_ids, priceable_df, links_all)
 
-    new_not_booked = st.checkbox("Price unknown", value=not_booked, key=f"comp_notbooked_{fare_component.component_id}")
+    new_not_booked = st.checkbox("Price unknown", value=not_booked, key=f"comp_notbooked_{component.component_id}")
     new_cost_source = "estimate" if new_not_booked else "fixed"
-    if new_cost_source != fare_component.cost_source:
-        _save_component(dataclasses.replace(fare_component, cost_source=new_cost_source))
+    if new_cost_source != component.cost_source:
+        _save_component(dataclasses.replace(component, cost_source=new_cost_source))
         st.rerun()
 
     if not_booked:
-        if fare_component.researched_date:
-            st.caption(f"Estimated {fare_component.budget_cost:,.0f} / {fare_component.comfort_cost:,.0f} / {fare_component.luxury_cost:,.0f} NIS (as of {fare_component.researched_date.isoformat()})")
+        if component.researched_date:
+            st.caption(f"Estimated {component.budget_cost:,.0f} / {component.comfort_cost:,.0f} / {component.luxury_cost:,.0f} NIS (as of {component.researched_date.isoformat()})")
         else:
             st.caption("To be estimated by Claude.")
 
@@ -602,24 +601,23 @@ def _render_scenario_edit(scenario: routes.Scenario, components: list[routes.Cos
     new_comp_name_key = f"new_comp_name_{scenario.scenario_id}_{new_comp_gen}"
     new_comp_price_key = f"new_comp_price_{scenario.scenario_id}_{new_comp_gen}"
 
-    # A Flight scenario is simple enough it doesn't need the general
-    # "Cost components" list at all — no Name field, no Add-a-component
-    # form — just one Price field (right under Label below) backed by a
-    # single always-present "Fare" component (see
-    # _render_scenario_type_picker, which guarantees one exists whenever
-    # type is "flight"). Falls back to the general list if the scenario
-    # somehow already has more than one component (e.g. extras added
-    # before switching to Flight) rather than hiding data the user
-    # already entered.
-    show_flight_simple_ui = scenario.type == "flight" and len(components) <= 1
-    fare_component = components[0] if (show_flight_simple_ui and components) else None
+    # A simple-price scenario (routes.TYPES_WITH_SIMPLE_PRICE_UI — Flight,
+    # Other) doesn't need the general "Cost components" list at all — no
+    # Name field, no Add-a-component form — just one Price field (right
+    # under Label below) backed by a single always-present cost component
+    # (see _render_scenario_type_picker, which guarantees one exists).
+    # Falls back to the general list if the scenario somehow already has
+    # more than one component (e.g. extras added before switching type)
+    # rather than hiding data the user already entered.
+    show_simple_price_ui = scenario.type in routes.TYPES_WITH_SIMPLE_PRICE_UI and len(components) <= 1
+    simple_component = components[0] if (show_simple_price_ui and components) else None
 
-    if show_flight_simple_ui:
-        fare_not_booked = (
-            _render_flight_fare_live_controls(
-                fare_component, links_by_component.get(fare_component.component_id, []), priceable_df, links_all,
+    if show_simple_price_ui:
+        simple_not_booked = (
+            _render_simple_price_live_controls(
+                simple_component, links_by_component.get(simple_component.component_id, []), priceable_df, links_all,
             )
-            if fare_component is not None else True
+            if simple_component is not None else True
         )
     else:
         # Computed here (not by rendering the live components section,
@@ -642,24 +640,25 @@ def _render_scenario_edit(scenario: routes.Scenario, components: list[routes.Cos
         label = st.text_input("Label", value=scenario.label, key=_scenario_label_key(scenario.scenario_id))
 
         component_fields: dict[int, tuple[str, str | None]] = {}
-        if show_flight_simple_ui and fare_component is not None:
-            fare_price_text = None
-            if not fare_not_booked:
-                fare_price_text = st.text_input(
-                    "Price (NIS)", value=f"{fare_component.manual_price:g}", key=f"comp_price_{fare_component.component_id}",
+        if show_simple_price_ui and simple_component is not None:
+            simple_price_text = None
+            if not simple_not_booked:
+                simple_price_text = st.text_input(
+                    "Price (NIS)", value=f"{simple_component.manual_price:g}", key=f"comp_price_{simple_component.component_id}",
                 )
-            component_fields[fare_component.component_id] = (fare_component.name, fare_price_text)
+            component_fields[simple_component.component_id] = (simple_component.name, simple_price_text)
 
         start_date = st.date_input(
             "Departure date" if scenario.type == "flight" else "Start date",
             value=scenario.start_date, key=f"scn_date_{scenario.scenario_id}",
         )
-        # A flight is a single point in time — no end date to show at all,
-        # not even a disabled one (unlike ferry, which still shows one
-        # disabled, since it's a less clear-cut case). has_duration stays
-        # False for flight either way, so duration_days below still comes
-        # out None without end_date needing to exist.
-        if scenario.type != "flight":
+        # A flight or Other scenario is a single point in time — no end
+        # date to show at all, not even a disabled one (unlike ferry,
+        # which still shows one disabled, since it's a less clear-cut
+        # case). has_duration stays False for both either way, so
+        # duration_days below still comes out None without end_date
+        # needing to exist.
+        if scenario.type not in routes.TYPES_WITH_SIMPLE_PRICE_UI:
             end_date_default = (
                 scenario.start_date + timedelta(days=scenario.duration_days) if scenario.duration_days else scenario.start_date
             )
@@ -683,10 +682,10 @@ def _render_scenario_edit(scenario: routes.Scenario, components: list[routes.Cos
         # fine, since nothing here is destructive — a value that was
         # already synced to this widget's own session_state is never
         # lost by an unrelated submit, only left unpersisted until Save.
-        # Skipped entirely for a Flight scenario's simplified Price field
-        # above (see show_flight_simple_ui) — there's nothing more to list.
+        # Skipped entirely for a simple-price scenario's Price field above
+        # (see show_simple_price_ui) — there's nothing more to list.
         toggled_editing_component_id: int | None = None
-        if not show_flight_simple_ui and components:
+        if not show_simple_price_ui and components:
             st.markdown("**Component names & prices**")
             for component in sorted(components, key=lambda c: c.component_id):
                 not_booked = not_booked_by_component[component.component_id]
@@ -721,12 +720,12 @@ def _render_scenario_edit(scenario: routes.Scenario, components: list[routes.Cos
         # A price is optional here — leaving it blank adds the component
         # as "price unknown", same as before; typing one skips the
         # separate uncheck-the-box-then-type-a-price step entirely.
-        # Skipped for a Flight scenario's simplified Price field — a
-        # flight has exactly one fare, not a list to add more names to.
+        # Skipped for a simple-price scenario's Price field — it has
+        # exactly one component, not a list to add more names to.
         new_comp_name = ""
         new_comp_price_text = ""
         added = False
-        if not show_flight_simple_ui:
+        if not show_simple_price_ui:
             st.divider()
             new_comp_name = st.text_input("New component name", key=new_comp_name_key)
             new_comp_price_text = st.text_input("New component price (optional)", key=new_comp_price_key)
@@ -825,7 +824,7 @@ def _render_scenario_edit(scenario: routes.Scenario, components: list[routes.Cos
         st.session_state[f"future_editing_{scenario.scenario_id}"] = False
         st.rerun()
 
-    if not show_flight_simple_ui:
+    if not show_simple_price_ui:
         st.divider()
         _render_components_section(scenario, components, links_by_component, priceable_df, links_all)
 

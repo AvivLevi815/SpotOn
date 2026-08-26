@@ -21,6 +21,7 @@ SCENARIO_TYPES: dict[str, str] = {
     "flight": "Flight",
     "ferry": "Ferry / sail",
     "daily_travel": "Destination",
+    "other": "Other",
 }
 
 # What a scenario of each type is pre-populated with: just ONE starter
@@ -33,12 +34,20 @@ DEFAULT_COMPONENT_NAMES: dict[str, list[str]] = {
     "flight": ["Fare"],
     "ferry": ["Passenger fare", "Vehicle fare"],
     "daily_travel": ["Accommodation", "Food", "Local transport", "Attractions"],
+    "other": ["Cost"],
 }
 
 # Types a duration in days is actually meaningful for (a flight has no
 # "how many days" question) — purely a UI enable/disable signal now, not
 # tied to any cost calculation (components are flat overall amounts).
 TYPES_WITH_DURATION: set[str] = {"daily_travel"}
+
+# Types simple enough (a single date, a single cost) that the UI skips
+# the generic Name/Cost-components list entirely in favor of one Price
+# field + a "Price unknown" checkbox, backed by a single always-present
+# cost component — see src/ui/pages/🔮_future.py's
+# _render_scenario_type_picker and _render_scenario_edit.
+TYPES_WITH_SIMPLE_PRICE_UI: set[str] = {"flight", "other"}
 
 # Gap left between order_index values so there's always room to insert a
 # new scenario between two existing ones (midpoint) without running out
