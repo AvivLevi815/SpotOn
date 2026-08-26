@@ -724,6 +724,25 @@ def test_estimate_prompt_persists_travel_style_and_marks_unpriced_components(see
     assert "I need a full estimate of the cost for this trip. Here is my plan: Budget backpacking, mostly home-cooked food" in prompt_text
 
 
+def test_estimate_prompt_regenerates_on_every_click_not_just_the_first(seeded_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.text_area(key="route_travel_style_1").set_value("First plan")
+    at.button(key="estimate_prompt_generate_1").click().run()
+
+    assert not at.exception
+    assert "First plan" in at.code[0].value
+
+    at.text_area(key="route_travel_style_1").set_value("Second, different plan")
+    at.button(key="estimate_prompt_generate_1").click().run()
+
+    assert not at.exception
+    assert "Second, different plan" in at.code[0].value
+    assert "First plan" not in at.code[0].value
+    assert routes.load_routes(seeded_db)[0].travel_style == "Second, different plan"
+
+
 def test_new_scenario_opens_expanded_in_edit_mode_immediately(seeded_db):
     at = AppTest.from_file(str(APP_PATH))
     at.run()

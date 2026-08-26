@@ -280,11 +280,17 @@ def _render_estimate_prompt_section(
     field) plus a button that assembles a copy-pasteable prompt (see
     routes.build_estimate_prompt) grounding an LLM's cost estimate in this
     traveler's own real historical spending rather than generic
-    travel-guide numbers. The generated prompt is kept in session_state,
-    not just shown inline on the submitting rerun, so it survives any
-    later rerun triggered by something else on the page (same reasoning
-    as the "just saved" flash flags elsewhere in this file) until the
-    route is regenerated or another route is selected.
+    travel-guide numbers. Computed and displayed in the same run as the
+    click — deliberately no st.rerun() here, unlike most other Save
+    buttons in this file: nothing else on the page reads route.travel_style,
+    so there's nothing elsewhere that needs a fresh run to pick it up, and
+    going through a rerun would mean the freshly generated prompt only
+    ever appears via a session_state value written on the previous run,
+    one extra round-trip a click doesn't need. Still stashed in
+    session_state too, so it survives any later rerun triggered by
+    something else on the page (same reasoning as the "just saved" flash
+    flags elsewhere in this file) until it's regenerated or another route
+    is selected.
     """
 
     with st.expander("Estimate future costs"):
@@ -312,7 +318,6 @@ def _render_estimate_prompt_section(
                 updated_route, scenarios_list, components_all, links_by_component, priceable_df, historical_df,
             )
             st.session_state[f"future_estimate_prompt_{route.route_id}"] = prompt_text
-            st.rerun()
 
         prompt_text = st.session_state.get(f"future_estimate_prompt_{route.route_id}")
         if prompt_text:
