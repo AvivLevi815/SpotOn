@@ -650,18 +650,27 @@ def _render_scenario_edit(scenario: routes.Scenario, components: list[routes.Cos
                 )
             component_fields[fare_component.component_id] = (fare_component.name, fare_price_text)
 
-        start_date = st.date_input("Start date", value=scenario.start_date, key=f"scn_date_{scenario.scenario_id}")
-        end_date_default = (
-            scenario.start_date + timedelta(days=scenario.duration_days) if scenario.duration_days else scenario.start_date
+        start_date = st.date_input(
+            "Departure date" if scenario.type == "flight" else "Start date",
+            value=scenario.start_date, key=f"scn_date_{scenario.scenario_id}",
         )
-        end_date = st.date_input(
-            "End date", value=end_date_default,
-            key=f"scn_enddate_{scenario.scenario_id}", disabled=not has_duration,
-            help=(
-                "For your own reference — doesn't affect any cost."
-                if has_duration else f"{routes.SCENARIO_TYPES[scenario.type]} scenarios don't track an end date."
-            ),
-        )
+        # A flight is a single point in time — no end date to show at all,
+        # not even a disabled one (unlike ferry, which still shows one
+        # disabled, since it's a less clear-cut case). has_duration stays
+        # False for flight either way, so duration_days below still comes
+        # out None without end_date needing to exist.
+        if scenario.type != "flight":
+            end_date_default = (
+                scenario.start_date + timedelta(days=scenario.duration_days) if scenario.duration_days else scenario.start_date
+            )
+            end_date = st.date_input(
+                "End date", value=end_date_default,
+                key=f"scn_enddate_{scenario.scenario_id}", disabled=not has_duration,
+                help=(
+                    "For your own reference — doesn't affect any cost."
+                    if has_duration else f"{routes.SCENARIO_TYPES[scenario.type]} scenarios don't track an end date."
+                ),
+            )
         places = st.text_input("notes (optional)", value=scenario.places or "", key=f"scn_places_{scenario.scenario_id}")
 
         # Each existing component shows as plain text by default —

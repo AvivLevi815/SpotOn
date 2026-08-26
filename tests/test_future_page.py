@@ -573,6 +573,20 @@ def test_flight_scenario_shows_a_simplified_price_field_not_the_component_list(s
     assert not any("Component names & prices" in w.value for w in at.markdown)
 
 
+def test_flight_scenario_labels_start_date_departure_and_hides_end_date(seeded_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.button(key="add_scenario_btn_1_1_0").click().run()
+    new_scenario = next(s for s in routes.load_scenarios(seeded_db) if s.scenario_id != 1)
+    at.selectbox(key=f"scn_type_{new_scenario.scenario_id}").select("flight").run()
+
+    assert not at.exception
+    date_input = at.date_input(key=f"scn_date_{new_scenario.scenario_id}")
+    assert date_input.label == "Departure date"
+    assert not any(di.key == f"scn_enddate_{new_scenario.scenario_id}" for di in at.date_input)
+
+
 def test_flight_scenario_price_field_appears_once_unchecked(seeded_db):
     at = AppTest.from_file(str(APP_PATH))
     at.run()
