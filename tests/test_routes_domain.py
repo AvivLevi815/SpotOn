@@ -310,6 +310,26 @@ def test_build_estimate_prompt_itemizes_linked_transactions_for_booked_component
     assert "manual/cash entry: 50.00 NIS" in prompt
 
 
+def test_build_estimate_prompt_does_not_repeat_a_manual_price_with_no_linked_transactions():
+    # With nothing linked, manual_price alone already equals the
+    # KNOWN/BOOKED total stated above it — a "manual/cash entry" line
+    # would just restate the same number a second time.
+    route = routes.Route(route_id=1, name="NZ Trip", notes="", num_travelers=1, travel_style="")
+    scenario = routes.Scenario(
+        scenario_id=1, route_id=1, order_index=1.0, type="daily_travel", label="Byron Bay",
+        start_date=date(2026, 9, 16), duration_days=5, places=None,
+    )
+    component = _component(component_id=1, scenario_id=1, name="car rental", cost_source="fixed", manual_price=740.0)
+
+    prompt = routes.build_estimate_prompt(
+        route, [scenario], [component], links_by_component={}, priceable_transactions_df=pd.DataFrame(),
+        historical_df=pd.DataFrame(columns=["date", "phase_name", "business_name", "amount_nis"]),
+    )
+
+    assert "car rental: KNOWN/BOOKED — 740.00 NIS" in prompt
+    assert "manual/cash entry" not in prompt
+
+
 def test_build_estimate_prompt_asks_for_a_full_estimate_even_when_fully_priced():
     # Even with nothing marked NOT YET PRICED, the closing ask is still
     # generic ("infer everything else") rather than special-cased —

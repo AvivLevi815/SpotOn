@@ -473,9 +473,14 @@ def build_estimate_prompt(
                 linked_ids = links_by_component.get(component.component_id, [])
                 booked = component_cost(component, linked_ids, priceable_transactions_df)["booked"]
                 lines.append(f"- {component.name}: KNOWN/BOOKED — {booked:,.2f} NIS")
-                for transaction_line in _linked_transaction_lines(linked_ids, priceable_transactions_df):
+                transaction_lines = _linked_transaction_lines(linked_ids, priceable_transactions_df)
+                for transaction_line in transaction_lines:
                     lines.append(f"  - {transaction_line}")
-                if component.manual_price:
+                # Only broken out as its own line when it's added on top of
+                # real linked transactions — with none, manual_price alone
+                # already equals the KNOWN/BOOKED total just stated above,
+                # so repeating it here would just say the same number twice.
+                if component.manual_price and transaction_lines:
                     lines.append(f"  - manual/cash entry: {component.manual_price:,.2f} NIS")
             else:
                 lines.append(f"- {component.name}: NOT YET PRICED — needs an estimate")
