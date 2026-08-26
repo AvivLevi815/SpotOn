@@ -5,7 +5,7 @@ import pytest
 
 from src.db import storage
 from src.db.schema import IMPORT_COLUMNS, TRANSACTION_COLUMNS
-from src.domain import amount_overrides, routes
+from src.domain import amount_overrides, phases, routes
 
 
 def _component(component_id=1, scenario_id=1, name="Test component", cost_source="estimate", manual_price=0.0, budget=10.0, comfort=20.0, luxury=40.0):
@@ -158,7 +158,7 @@ def test_load_routes_returns_empty_list_when_missing(tmp_path):
 
 
 def test_save_and_load_routes_roundtrip(tmp_path):
-    route = routes.Route(route_id=1, name="Tasmania to NZ", notes="First cut", num_travelers=2)
+    route = routes.Route(route_id=1, name="Tasmania to NZ", notes="First cut", num_travelers=2, travel_style="Budget backpacking")
     routes.save_routes([route], tmp_path)
 
     assert routes.load_routes(tmp_path) == [route]
@@ -206,3 +206,106 @@ def test_load_priceable_transactions_applies_amount_overrides(tmp_path):
     priceable_df = routes.load_priceable_transactions(tmp_path)
 
     assert priceable_df.iloc[0]["charged_amount"] == 150.0
+
+
+# ---------------------------------------------------------------------
+# Estimate prompt
+# ---------------------------------------------------------------------
+
+def test_historical_spending_transactions_excludes_unassigned_and_converts_to_nis(tmp_path):
+    transactions_df = pd.DataFrame([
+        {  # falls inside the Thailand phase's date range -> trip-tagged
+            "project_id": 0, "phase_id": 0, "phase_confidence": 0.0, "transaction_id": 1,
+            "date": datetime(2026, 2, 4), "original_amount": 100.0, "original_currency": "ILS",
+            "charged_amount": 100.0, "charged_currency": "ILS", "business_name": "Booking.com",
+            "is_cash": False, "import_id": 1, "credit_card_enum": 0, "source_row_number": 1,
+        },
+        {  # outside any phase's date range -> stays unassigned, excluded from history
+            "project_id": 0, "phase_id": 0, "phase_confidence": 0.0, "transaction_id": 2,
+            "date": datetime(2026, 5, 1), "original_amount": 50.0, "original_currency": "ILS",
+            "charged_amount": 50.0, "charged_currency": "ILS", "business_name": "Local supermarket",
+            "is_cash": False, "import_id": 1, "credit_card_enum": 0, "source_row_number": 2,
+        },
+    ], columns=TRANSACTION_COLUMNS)
+    imports_df = pd.DataFrame([{
+        "import_id": 1, "provider_id": 0, "statement_period": "2026-02",
+        "raw_file": "cal/2026/02.xlsx", "imported_at": "2026-02-01T00:00:00",
+        "status": "valid", "error_message": pd.NA, "superseded_by": pd.NA, "deleted_at": pd.NA,
+    }], columns=IMPORT_COLUMNS)
+    storage.save(transactions_df, imports_df, tmp_path)
+    phases.save_phases([
+        phases.Phase(phase_id=1, project_id=1, name="Thailand", start_date=date(2026, 1, 16), end_date=date(2026, 2, 26)),
+    ], tmp_path)
+
+    historical_df = routes.historical_spending_transactions(tmp_path)
+
+    assert list(historical_df["business_name"]) == ["Booking.com"]
+    assert historical_df.iloc[0]["phase_name"] == "Thailand"
+    assert historical_df.iloc[0]["amount_nis"] == 100.0
+
+
+def test_build_estimate_prompt_includes_only_scenarios_needing_pricing():
+    route = routes.Route(route_id=1, name="NZ Trip", notes="", num_travelers=2, travel_style="Budget, mostly home-cooked food")
+    fully_priced = routes.Scenario(
+        scenario_id=1, route_id=1, order_index=1.0, type="daily_travel", label="Auckland",
+        start_date=date(2026, 9, 1), duration_days=3, places=None,
+    )
+    needs_pricing = routes.Scenario(
+        scenario_id=2, route_id=1, order_index=2.0, type="daily_travel", label="Rotorua",
+        start_date=date(2026, 9, 5), duration_days=4, places=None,
+    )
+    hotel = _component(component_id=1, scenario_id=1, name="Hotel", cost_source="fixed", manual_price=500.0)
+    already_known = _component(component_id=2, scenario_id=2, name="Accommodation", cost_source="fixed", manual_price=300.0)
+    food = _component(component_id=3, scenario_id=2, name="Food", cost_source="estimate")
+    historical_df = pd.DataFrame([
+        {"date": datetime(2026, 1, 20), "phase_name": "Thailand", "business_name": "Booking.com", "amount_nis": 400.0},
+    ])
+
+    prompt = routes.build_estimate_prompt(
+        route, [fully_priced, needs_pricing], [hotel, already_known, food],
+        links_by_component={}, priceable_transactions_df=pd.DataFrame(), historical_df=historical_df,
+    )
+
+    # The fully-booked scenario doesn't appear at all.
+    assert "Auckland" not in prompt
+    assert "Hotel" not in prompt
+    # The scenario needing a price does, listing only its "estimate"
+    # component, while its already-known component is mentioned as such.
+    assert "Rotorua" in prompt
+    assert "Needs prices for: Food" in prompt
+    assert "Accommodation: already known/booked — 300.00 NIS" in prompt
+    assert "Budget, mostly home-cooked food" in prompt
+    assert "Booking.com" in prompt
+
+
+def test_build_estimate_prompt_says_nothing_to_estimate_when_fully_priced():
+    route = routes.Route(route_id=1, name="NZ Trip", notes="", num_travelers=2, travel_style="")
+    scenario = routes.Scenario(
+        scenario_id=1, route_id=1, order_index=1.0, type="daily_travel", label="Auckland",
+        start_date=date(2026, 9, 1), duration_days=3, places=None,
+    )
+    hotel = _component(component_id=1, scenario_id=1, name="Hotel", cost_source="fixed", manual_price=500.0)
+
+    prompt = routes.build_estimate_prompt(
+        route, [scenario], [hotel], links_by_component={}, priceable_transactions_df=pd.DataFrame(),
+        historical_df=pd.DataFrame(columns=["date", "phase_name", "business_name", "amount_nis"]),
+    )
+
+    assert prompt == "Every scenario in this route already has a price — there's nothing to estimate."
+
+
+def test_build_estimate_prompt_notes_missing_historical_data():
+    route = routes.Route(route_id=1, name="NZ Trip", notes="", num_travelers=1, travel_style="")
+    scenario = routes.Scenario(
+        scenario_id=1, route_id=1, order_index=1.0, type="flight", label="fly to Auckland",
+        start_date=date(2026, 9, 1), duration_days=None, places=None,
+    )
+    fare = _component(component_id=1, scenario_id=1, name="Fare", cost_source="estimate")
+
+    prompt = routes.build_estimate_prompt(
+        route, [scenario], [fare], links_by_component={}, priceable_transactions_df=pd.DataFrame(),
+        historical_df=pd.DataFrame(columns=["date", "phase_name", "business_name", "amount_nis"]),
+    )
+
+    assert "No historical trip spending recorded yet" in prompt
+    assert "fly to Auckland" in prompt

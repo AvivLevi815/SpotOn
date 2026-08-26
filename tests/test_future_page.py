@@ -25,7 +25,7 @@ def route_only_db(empty_db):
     """A route with no scenarios yet, for exercising the empty-state single "+" tile."""
 
     routes.save_routes([
-        routes.Route(route_id=1, name="Tasmania to NZ", notes="First cut", num_travelers=2),
+        routes.Route(route_id=1, name="Tasmania to NZ", notes="First cut", num_travelers=2, travel_style=""),
     ], empty_db)
     return empty_db
 
@@ -33,7 +33,7 @@ def route_only_db(empty_db):
 @pytest.fixture
 def seeded_db(empty_db):
     routes.save_routes([
-        routes.Route(route_id=1, name="Tasmania to NZ", notes="First cut", num_travelers=2),
+        routes.Route(route_id=1, name="Tasmania to NZ", notes="First cut", num_travelers=2, travel_style=""),
     ], empty_db)
     routes.save_scenarios([
         routes.Scenario(
@@ -704,6 +704,23 @@ def test_other_scenario_price_saves_correctly(seeded_db):
     updated = next(c for c in routes.load_cost_components(seeded_db) if c.component_id == cost.component_id)
     assert updated.cost_source == "fixed"
     assert updated.manual_price == 120.0
+
+
+def test_estimate_prompt_persists_travel_style_and_lists_unpriced_components(seeded_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.text_area(key="route_travel_style_1").set_value("Budget backpacking, mostly home-cooked food")
+    at.button(key="estimate_prompt_generate_1").click().run()
+
+    assert not at.exception
+    updated_route = next(r for r in routes.load_routes(seeded_db) if r.route_id == 1)
+    assert updated_route.travel_style == "Budget backpacking, mostly home-cooked food"
+
+    prompt_text = at.code[0].value
+    assert "Explore North Island" in prompt_text
+    assert "Needs prices for: Accommodation, Food" in prompt_text
+    assert "Budget backpacking, mostly home-cooked food" in prompt_text
 
 
 def test_new_scenario_opens_expanded_in_edit_mode_immediately(seeded_db):

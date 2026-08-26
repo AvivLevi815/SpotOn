@@ -230,7 +230,7 @@ def _render_add_route_form() -> None:
             routes_list = routes.load_routes(DB_DIR)
             new_route = routes.Route(
                 route_id=_next_id(routes_list, "route_id"), name=name, notes=notes or "",
-                num_travelers=int(num_travelers),
+                num_travelers=int(num_travelers), travel_style="",
             )
             routes.save_routes(routes_list + [new_route], DB_DIR)
             # Selects the new route immediately on the rerun that follows,
@@ -269,6 +269,54 @@ def _render_edit_route_form(route: routes.Route) -> None:
             if st.session_state.get("future_route_selector") == route.route_id:
                 del st.session_state["future_route_selector"]
             st.rerun()
+
+
+def _render_estimate_prompt_section(
+    route: routes.Route, scenarios_list: list[routes.Scenario], components_all: list[routes.CostComponent],
+    links_by_component: dict[int, list[int]], priceable_df,
+) -> None:
+    """
+    A "Travel style" note (persisted on the route, like its own Notes
+    field) plus a button that assembles a copy-pasteable prompt (see
+    routes.build_estimate_prompt) grounding an LLM's cost estimate in this
+    traveler's own real historical spending rather than generic
+    travel-guide numbers. The generated prompt is kept in session_state,
+    not just shown inline on the submitting rerun, so it survives any
+    later rerun triggered by something else on the page (same reasoning
+    as the "just saved" flash flags elsewhere in this file) until the
+    route is regenerated or another route is selected.
+    """
+
+    with st.expander("Estimate future costs"):
+        with st.form(f"estimate_prompt_form_{route.route_id}"):
+            travel_style = st.text_area(
+                "Travel style — how will this trip differ from past ones?",
+                value=route.travel_style, key=f"route_travel_style_{route.route_id}",
+                placeholder=(
+                    'e.g. "We\'ll stay mostly in double rooms in guesthouses, eat 80% home-cooked food '
+                    'from supermarkets, rent a car in Cairns for 2 weeks..."'
+                ),
+            )
+            generate = st.form_submit_button(
+                "Save & generate estimate prompt", key=f"estimate_prompt_generate_{route.route_id}", type="primary",
+            )
+
+        if generate:
+            updated_route = dataclasses.replace(route, travel_style=travel_style)
+            all_routes = routes.load_routes(DB_DIR)
+            new_list = [updated_route if r.route_id == route.route_id else r for r in all_routes]
+            routes.save_routes(new_list, DB_DIR)
+
+            historical_df = routes.historical_spending_transactions(DB_DIR)
+            prompt_text = routes.build_estimate_prompt(
+                updated_route, scenarios_list, components_all, links_by_component, priceable_df, historical_df,
+            )
+            st.session_state[f"future_estimate_prompt_{route.route_id}"] = prompt_text
+            st.rerun()
+
+        prompt_text = st.session_state.get(f"future_estimate_prompt_{route.route_id}")
+        if prompt_text:
+            st.code(prompt_text, language=None)
 
 
 def _scenario_label_key(scenario_id: int) -> str:
@@ -1074,6 +1122,7 @@ def _render_route_detail(route: routes.Route) -> None:
         st.caption(f"⚠️ {unresolved_total} linked transaction(s) across this route are excluded from actual costs (bank-pending or no exchange rate).")
 
     _render_edit_route_form(route)
+    _render_estimate_prompt_section(route, scenarios_list, components_all, links_by_component, priceable_df)
     st.divider()
 
     _render_route_scenarios(route, scenarios_list, scenario_costs, components_all, links_by_component, priceable_df, links_all)

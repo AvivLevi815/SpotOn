@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -11,7 +11,7 @@ from src.db.schema import (
     ROUTE_COLUMNS,
     SCENARIO_COLUMNS,
 )
-from src.domain import amount_overrides, fx
+from src.domain import amount_overrides, fx, phases
 
 COST_SOURCES = ["estimate", "fixed"]
 
@@ -61,6 +61,7 @@ class Route:
     name: str
     notes: str
     num_travelers: int
+    travel_style: str  # free text describing how this trip will differ from past travel (see build_estimate_prompt)
 
 
 @dataclass(frozen=True)
@@ -115,6 +116,7 @@ def load_routes(db_dir: Path) -> list[Route]:
         Route(
             route_id=int(row.route_id), name=row.name, notes="" if pd.isna(row.notes) else row.notes,
             num_travelers=int(row.num_travelers),
+            travel_style="" if pd.isna(row.travel_style) else row.travel_style,
         )
         for row in df.itertuples()
     ]
@@ -122,7 +124,10 @@ def load_routes(db_dir: Path) -> list[Route]:
 
 def save_routes(routes: list[Route], db_dir: Path) -> None:
     rows = [
-        {"route_id": r.route_id, "name": r.name, "notes": r.notes, "num_travelers": r.num_travelers}
+        {
+            "route_id": r.route_id, "name": r.name, "notes": r.notes, "num_travelers": r.num_travelers,
+            "travel_style": r.travel_style,
+        }
         for r in routes
     ]
     db_dir.mkdir(parents=True, exist_ok=True)
@@ -232,6 +237,38 @@ def load_priceable_transactions(db_dir: Path) -> pd.DataFrame:
     return effective[["transaction_id", "date", "business_name", "charged_amount", "charged_currency"]]
 
 
+def historical_spending_transactions(db_dir: Path) -> pd.DataFrame:
+    """
+    Every active transaction assigned to a real trip phase (project_id !=
+    0 — the (0, 0) override sentinel means "explicitly unassigned", not a
+    trip; see phases.assign_phase), converted to NIS, sorted by date.
+    Feeds build_estimate_prompt() with the traveler's own real spending
+    history instead of generic travel-guide numbers. Deliberately not
+    bucketed into categories (accommodation/food/...) here — an LLM
+    reading raw merchant names does that far more reliably than a
+    hardcoded keyword list we'd have to maintain across every country and
+    provider. A transaction with no resolvable NIS amount (see
+    fx.to_nis) is dropped rather than shown with a missing amount.
+    """
+
+    active_df = storage.load_active_transactions(db_dir)
+    _, imports_df = storage.load(db_dir)
+    overrides = phases.load_overrides(db_dir)
+    phases_list = phases.load_phases(db_dir)
+
+    effective_df = phases.apply_overrides(active_df, imports_df, overrides, phases_list)
+    trip_df = effective_df[effective_df["project_id"] != 0].copy()
+    if trip_df.empty:
+        return pd.DataFrame(columns=["date", "phase_name", "business_name", "amount_nis"])
+
+    phase_names = {p.phase_id: p.name for p in phases_list}
+    trip_df["phase_name"] = trip_df["phase_id"].map(phase_names).fillna("Unknown trip")
+    trip_df["amount_nis"] = trip_df.apply(fx.to_nis, axis=1)
+    trip_df = trip_df[trip_df["amount_nis"].notna()]
+
+    return trip_df[["date", "phase_name", "business_name", "amount_nis"]].sort_values("date").reset_index(drop=True)
+
+
 # ---------------------------------------------------------------------
 # Cost computation
 # ---------------------------------------------------------------------
@@ -315,3 +352,120 @@ def route_totals(scenario_costs: list[dict]) -> dict[str, float]:
         "luxury": sum(c["luxury"] for c in scenario_costs),
         "booked": sum(c["booked"] for c in scenario_costs),
     }
+
+
+# ---------------------------------------------------------------------
+# Estimate prompt — see docs/decisions (Future page cost-estimate prompt)
+# ---------------------------------------------------------------------
+
+def _format_scenario_dates(scenario: Scenario) -> str:
+    """e.g. "Sep 5" (no duration) or "Sep 6-13 (7 nights)" — avoids the platform-dependent %-d strftime code by using .day directly, same approach as the Future page's own _short_date."""
+
+    if not scenario.duration_days:
+        return f"{scenario.start_date:%b} {scenario.start_date.day}"
+
+    end = scenario.start_date + timedelta(days=scenario.duration_days)
+    if scenario.start_date.month == end.month:
+        date_part = f"{scenario.start_date:%b} {scenario.start_date.day}-{end.day}"
+    else:
+        date_part = f"{scenario.start_date:%b} {scenario.start_date.day} - {end:%b} {end.day}"
+    return f"{date_part} ({scenario.duration_days} nights)"
+
+
+def build_estimate_prompt(
+    route: Route,
+    scenarios: list[Scenario],
+    components: list[CostComponent],
+    links_by_component: dict[int, list[int]],
+    priceable_transactions_df: pd.DataFrame,
+    historical_df: pd.DataFrame,
+) -> str:
+    """
+    Assembles a copy-pasteable prompt asking an LLM to estimate the NIS
+    cost of every scenario in this route that isn't fully priced yet,
+    grounded in the traveler's own real historical spending (see
+    historical_spending_transactions) rather than generic travel-guide
+    numbers. Deliberately hands the LLM the raw itemized history instead
+    of pre-bucketing it into categories — see historical_spending_transactions
+    for why. A scenario counts as needing pricing if it has zero cost
+    components yet, or at least one "estimate" (not-yet-booked) one;
+    "fixed" components are still listed, so the LLM doesn't double-count
+    something already paid for.
+    """
+
+    components_by_scenario: dict[int, list[CostComponent]] = {}
+    for component in components:
+        components_by_scenario.setdefault(component.scenario_id, []).append(component)
+
+    needs_pricing = [
+        s for s in scenarios
+        if not components_by_scenario.get(s.scenario_id)
+        or any(c.cost_source == "estimate" for c in components_by_scenario[s.scenario_id])
+    ]
+    if not needs_pricing:
+        return "Every scenario in this route already has a price — there's nothing to estimate."
+
+    lines = [
+        "You are helping estimate the cost of an upcoming trip, based on this traveler's own real "
+        "historical spending. All amounts are in NIS (Israeli new shekel).",
+        "",
+        "## Historical spending (past trips, itemized)",
+        "",
+    ]
+
+    if historical_df.empty:
+        lines.append(
+            "(No historical trip spending recorded yet — estimate using general knowledge of budget "
+            "travel in these regions instead.)"
+        )
+    else:
+        lines.append("Date | Trip | Merchant | Amount (NIS)")
+        lines.append("---|---|---|---")
+        for row in historical_df.itertuples():
+            lines.append(f"{row.date:%Y-%m-%d} | {row.phase_name} | {row.business_name} | {row.amount_nis:,.2f}")
+        lines.append("")
+        lines.append(
+            "Use this raw list to infer the traveler's typical spending patterns yourself — e.g. which "
+            "merchants are accommodation (booking platforms), groceries/supermarkets, restaurants, local "
+            "transport, car rental, attractions, etc. — and what they typically cost. Don't ask the "
+            "traveler to categorize it for you."
+        )
+
+    lines += [
+        "",
+        "## How this upcoming trip will be different",
+        "",
+        route.travel_style or "(not specified)",
+        "",
+        "## What to estimate",
+        "",
+        f'For the route "{route.name}" ({route.num_travelers} traveler(s)), estimate a total NIS cost '
+        "for each of the following scenarios still needing a price. For a scenario with several cost "
+        "components listed, give a number per component; a scenario with just one needs just one number.",
+        "",
+    ]
+
+    for scenario in needs_pricing:
+        scenario_components = components_by_scenario.get(scenario.scenario_id, [])
+        estimate_names = [c.name for c in scenario_components if c.cost_source == "estimate"]
+        fixed_components = [c for c in scenario_components if c.cost_source == "fixed"]
+
+        lines.append(f"### {scenario.label} — {SCENARIO_TYPES[scenario.type]}, {_format_scenario_dates(scenario)}")
+        if estimate_names:
+            lines.append(f"Needs prices for: {', '.join(estimate_names)}")
+        else:
+            lines.append("Needs prices for: (no cost components yet — suggest what to include and a price for each)")
+        for component in fixed_components:
+            linked_ids = links_by_component.get(component.component_id, [])
+            booked = component_cost(component, linked_ids, priceable_transactions_df)["booked"]
+            lines.append(f"({component.name}: already known/booked — {booked:,.2f} NIS, don't re-estimate this)")
+        if scenario.places:
+            lines.append(f"Notes: {scenario.places}")
+        lines.append("")
+
+    lines.append(
+        "Give three tiers per number — budget / comfort / luxury — reflecting this traveler's demonstrated "
+        "spending level, not generic tourist-guide prices."
+    )
+
+    return "\n".join(lines)
