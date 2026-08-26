@@ -719,7 +719,9 @@ def test_estimate_prompt_persists_travel_style_and_lists_unpriced_components(see
 
     prompt_text = at.code[0].value
     assert "Explore North Island" in prompt_text
-    assert "Needs prices for: Accommodation, Food" in prompt_text
+    assert "Accommodation: NOT YET PRICED" in prompt_text
+    assert "Food: NOT YET PRICED" in prompt_text
+    assert "- Explore North Island: Accommodation, Food" in prompt_text
     assert "Budget backpacking, mostly home-cooked food" in prompt_text
 
 

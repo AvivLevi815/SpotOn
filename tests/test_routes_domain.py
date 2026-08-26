@@ -244,7 +244,12 @@ def test_historical_spending_transactions_excludes_unassigned_and_converts_to_ni
     assert historical_df.iloc[0]["amount_nis"] == 100.0
 
 
-def test_build_estimate_prompt_includes_only_scenarios_needing_pricing():
+def test_build_estimate_prompt_lists_every_scenario_marking_booked_ones_known():
+    # Every scenario in the route appears in the itinerary section,
+    # whether or not it still needs pricing — a fully-booked scenario
+    # gives the LLM context (e.g. what a flight actually cost) instead of
+    # vanishing from the prompt. Only the "What to estimate" section is
+    # scoped to what's actually unpriced.
     route = routes.Route(route_id=1, name="NZ Trip", notes="", num_travelers=2, travel_style="Budget, mostly home-cooked food")
     fully_priced = routes.Scenario(
         scenario_id=1, route_id=1, order_index=1.0, type="daily_travel", label="Auckland",
@@ -266,16 +271,40 @@ def test_build_estimate_prompt_includes_only_scenarios_needing_pricing():
         links_by_component={}, priceable_transactions_df=pd.DataFrame(), historical_df=historical_df,
     )
 
-    # The fully-booked scenario doesn't appear at all.
-    assert "Auckland" not in prompt
-    assert "Hotel" not in prompt
-    # The scenario needing a price does, listing only its "estimate"
-    # component, while its already-known component is mentioned as such.
+    # The fully-booked scenario still appears, marked as known.
+    assert "Auckland" in prompt
+    assert "Hotel: KNOWN/BOOKED — 500.00 NIS" in prompt
+    # So does the scenario needing a price, with its already-known
+    # component marked the same way and its unpriced one flagged.
     assert "Rotorua" in prompt
-    assert "Needs prices for: Food" in prompt
-    assert "Accommodation: already known/booked — 300.00 NIS" in prompt
+    assert "Accommodation: KNOWN/BOOKED — 300.00 NIS" in prompt
+    assert "Food: NOT YET PRICED" in prompt
+    # Only the unpriced component is listed under "What to estimate".
+    assert "- Rotorua: Food" in prompt
+    assert "Auckland" not in prompt.split("## What to estimate")[1]
     assert "Budget, mostly home-cooked food" in prompt
     assert "Booking.com" in prompt
+
+
+def test_build_estimate_prompt_itemizes_linked_transactions_for_booked_components():
+    route = routes.Route(route_id=1, name="NZ Trip", notes="", num_travelers=1, travel_style="")
+    scenario = routes.Scenario(
+        scenario_id=1, route_id=1, order_index=1.0, type="daily_travel", label="Auckland",
+        start_date=date(2026, 9, 1), duration_days=3, places=None,
+    )
+    component = _component(component_id=1, scenario_id=1, name="Accommodation", cost_source="fixed", manual_price=50.0)
+    priceable_df = pd.DataFrame([
+        {"transaction_id": 10, "date": datetime(2026, 9, 2), "business_name": "Some Hotel", "charged_amount": 300.0, "charged_currency": "ILS"},
+    ])
+
+    prompt = routes.build_estimate_prompt(
+        route, [scenario], [component], links_by_component={1: [10]}, priceable_transactions_df=priceable_df,
+        historical_df=pd.DataFrame(columns=["date", "phase_name", "business_name", "amount_nis"]),
+    )
+
+    assert "Accommodation: KNOWN/BOOKED — 350.00 NIS" in prompt
+    assert "2026-09-02: Some Hotel — 300.00 NIS" in prompt
+    assert "manual/cash entry: 50.00 NIS" in prompt
 
 
 def test_build_estimate_prompt_says_nothing_to_estimate_when_fully_priced():
@@ -291,7 +320,20 @@ def test_build_estimate_prompt_says_nothing_to_estimate_when_fully_priced():
         historical_df=pd.DataFrame(columns=["date", "phase_name", "business_name", "amount_nis"]),
     )
 
-    assert prompt == "Every scenario in this route already has a price — there's nothing to estimate."
+    assert "Hotel: KNOWN/BOOKED — 500.00 NIS" in prompt
+    assert "Every scenario above already has a price" in prompt
+    assert "## What to estimate" not in prompt
+
+
+def test_build_estimate_prompt_prompts_to_add_a_scenario_when_route_is_empty():
+    route = routes.Route(route_id=1, name="NZ Trip", notes="", num_travelers=1, travel_style="")
+
+    prompt = routes.build_estimate_prompt(
+        route, [], [], links_by_component={}, priceable_transactions_df=pd.DataFrame(),
+        historical_df=pd.DataFrame(columns=["date", "phase_name", "business_name", "amount_nis"]),
+    )
+
+    assert prompt == "This route has no scenarios yet — add one before generating an estimate prompt."
 
 
 def test_build_estimate_prompt_notes_missing_historical_data():
