@@ -248,8 +248,10 @@ def test_build_estimate_prompt_lists_every_scenario_marking_booked_ones_known():
     # Every scenario in the route appears in the itinerary section,
     # whether or not it still needs pricing — a fully-booked scenario
     # gives the LLM context (e.g. what a flight actually cost) instead of
-    # vanishing from the prompt. Only the "What to estimate" section is
-    # scoped to what's actually unpriced.
+    # vanishing from the prompt. The closing ask doesn't enumerate which
+    # components are unpriced — it just says use KNOWN/BOOKED numbers
+    # as-is and infer everything else, leaving the traveler's own plan
+    # (travel_style) to drive what "everything else" means.
     route = routes.Route(route_id=1, name="NZ Trip", notes="", num_travelers=2, travel_style="Budget, mostly home-cooked food")
     fully_priced = routes.Scenario(
         scenario_id=1, route_id=1, order_index=1.0, type="daily_travel", label="Auckland",
@@ -279,11 +281,12 @@ def test_build_estimate_prompt_lists_every_scenario_marking_booked_ones_known():
     assert "Rotorua" in prompt
     assert "Accommodation: KNOWN/BOOKED — 300.00 NIS" in prompt
     assert "Food: NOT YET PRICED" in prompt
-    # Only the unpriced component is listed under "What to estimate".
-    assert "- Rotorua: Food" in prompt
-    assert "Auckland" not in prompt.split("## What to estimate")[1]
-    assert "Budget, mostly home-cooked food" in prompt
+    # The traveler's own plan drives the ask, quoted back verbatim as a request.
+    assert '"I need a full estimate of the cost for this trip. Here is my plan: Budget, mostly home-cooked food"' in prompt
     assert "Booking.com" in prompt
+    # No app-computed enumeration of which components need a price.
+    assert "Needs prices for" not in prompt
+    assert "- Rotorua: Food" not in prompt
 
 
 def test_build_estimate_prompt_itemizes_linked_transactions_for_booked_components():
@@ -307,7 +310,11 @@ def test_build_estimate_prompt_itemizes_linked_transactions_for_booked_component
     assert "manual/cash entry: 50.00 NIS" in prompt
 
 
-def test_build_estimate_prompt_says_nothing_to_estimate_when_fully_priced():
+def test_build_estimate_prompt_asks_for_a_full_estimate_even_when_fully_priced():
+    # Even with nothing marked NOT YET PRICED, the closing ask is still
+    # generic ("infer everything else") rather than special-cased —
+    # e.g. the traveler's plan might mention something (food) that isn't
+    # itemized as its own component anywhere.
     route = routes.Route(route_id=1, name="NZ Trip", notes="", num_travelers=2, travel_style="")
     scenario = routes.Scenario(
         scenario_id=1, route_id=1, order_index=1.0, type="daily_travel", label="Auckland",
@@ -321,8 +328,8 @@ def test_build_estimate_prompt_says_nothing_to_estimate_when_fully_priced():
     )
 
     assert "Hotel: KNOWN/BOOKED — 500.00 NIS" in prompt
-    assert "Every scenario above already has a price" in prompt
-    assert "## What to estimate" not in prompt
+    assert "## What to do" in prompt
+    assert "No further plan details given" in prompt
 
 
 def test_build_estimate_prompt_prompts_to_add_a_scenario_when_route_is_empty():

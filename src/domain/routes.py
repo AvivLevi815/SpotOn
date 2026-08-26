@@ -397,20 +397,23 @@ def build_estimate_prompt(
     historical_df: pd.DataFrame,
 ) -> str:
     """
-    Assembles a copy-pasteable prompt asking an LLM to estimate the NIS
-    cost of every scenario in this route that isn't fully priced yet,
-    grounded in both the traveler's own real historical spending (see
-    historical_spending_transactions) and this specific route's own
-    already-known costs — not generic travel-guide numbers. Every
-    scenario is listed in full (not just the ones still needing a
-    price): a "fixed" component's known total is broken down into its
-    individual linked real transactions plus any manual/cash entry, so
-    the LLM has the complete, detailed picture of what's already
-    committed, not just an isolated total. Deliberately hands the LLM
-    the raw itemized history instead of pre-bucketing it into categories
-    — see historical_spending_transactions for why. A scenario counts as
-    needing pricing if it has zero cost components yet, or at least one
-    "estimate" (not-yet-booked) one.
+    Assembles a copy-pasteable prompt asking an LLM for a full NIS cost
+    estimate of this route, grounded in both the traveler's own real
+    historical spending (see historical_spending_transactions) and this
+    specific route's own already-known costs — not generic travel-guide
+    numbers. Every scenario is listed in full: a "fixed" component's
+    known total is broken down into its individual linked real
+    transactions plus any manual/cash entry, so the LLM has the
+    complete, detailed picture of what's already committed, not just an
+    isolated total. Deliberately doesn't enumerate which specific
+    components still need a price — the closing instruction just says
+    "use KNOWN/BOOKED numbers as-is, infer everything else," and leaves
+    the traveler's own free-text plan (route.travel_style) to drive what
+    "everything else" actually covers (e.g. it might mention food even
+    though no scenario has a Food component at all) rather than the app
+    guessing at a fixed list of gaps. Deliberately hands the LLM the raw
+    itemized history instead of pre-bucketing it into categories — see
+    historical_spending_transactions for why.
     """
 
     if not scenarios:
@@ -421,11 +424,6 @@ def build_estimate_prompt(
         components_by_scenario.setdefault(component.scenario_id, []).append(component)
 
     ordered_scenarios = sorted(scenarios, key=lambda s: s.order_index)
-    needs_pricing = [
-        s for s in ordered_scenarios
-        if not components_by_scenario.get(s.scenario_id)
-        or any(c.cost_source == "estimate" for c in components_by_scenario[s.scenario_id])
-    ]
 
     lines = [
         "You are helping estimate the cost of an upcoming trip, based on this traveler's own real "
@@ -456,10 +454,6 @@ def build_estimate_prompt(
 
     lines += [
         "",
-        "## How this upcoming trip will be different",
-        "",
-        route.travel_style or "(not specified)",
-        "",
         "## This route's full itinerary and current cost breakdown",
         "",
         f'Route "{route.name}" ({route.num_travelers} traveler(s)) — every scenario planned so far, '
@@ -487,31 +481,28 @@ def build_estimate_prompt(
                 lines.append(f"- {component.name}: NOT YET PRICED — needs an estimate")
         lines.append("")
 
-    if not needs_pricing:
-        lines.append(
-            "Every scenario above already has a price — there's nothing left to estimate; just sanity-check "
-            "the numbers look reasonable given the historical spending."
+    if route.travel_style:
+        request = f'"I need a full estimate of the cost for this trip. Here is my plan: {route.travel_style}"'
+    else:
+        request = (
+            '"I need a full estimate of the cost for this trip." (No further plan details given — infer '
+            "typical travel needs from the itinerary and historical spending above.)"
         )
-        return "\n".join(lines)
 
     lines += [
-        "## What to estimate",
+        "## The traveler's request",
         "",
-        "Using the itinerary above and the historical spending, estimate a total NIS cost for just the "
-        "components marked NOT YET PRICED (leave everything marked KNOWN/BOOKED exactly as it is — don't "
-        "re-estimate or adjust it):",
+        request,
         "",
-    ]
-    for scenario in needs_pricing:
-        scenario_components = components_by_scenario.get(scenario.scenario_id, [])
-        estimate_names = [c.name for c in scenario_components if c.cost_source == "estimate"]
-        needed = ", ".join(estimate_names) if estimate_names else "(no cost components yet — suggest what to include and a price for each)"
-        lines.append(f"- {scenario.label}: {needed}")
-
-    lines += [
+        "## What to do",
         "",
-        "Give three tiers per number — budget / comfort / luxury — reflecting this traveler's demonstrated "
-        "spending level, not generic tourist-guide prices.",
+        "Give a full total NIS cost estimate for this whole trip, in three tiers — budget / comfort / "
+        "luxury. Everything marked KNOWN/BOOKED above is already paid for or confirmed — use those exact "
+        "numbers as-is, don't re-estimate or adjust them. For everything marked NOT YET PRICED, and for "
+        "anything the traveler's plan implies that isn't itemized above at all (e.g. food, local "
+        "transport, attractions), infer a reasonable cost yourself, grounded in the historical spending "
+        "shown above and this traveler's own demonstrated spending level — not generic tourist-guide "
+        "prices.",
     ]
 
     return "\n".join(lines)

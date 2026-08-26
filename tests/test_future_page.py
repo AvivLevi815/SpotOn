@@ -706,7 +706,7 @@ def test_other_scenario_price_saves_correctly(seeded_db):
     assert updated.manual_price == 120.0
 
 
-def test_estimate_prompt_persists_travel_style_and_lists_unpriced_components(seeded_db):
+def test_estimate_prompt_persists_travel_style_and_marks_unpriced_components(seeded_db):
     at = AppTest.from_file(str(APP_PATH))
     at.run()
 
@@ -721,8 +721,7 @@ def test_estimate_prompt_persists_travel_style_and_lists_unpriced_components(see
     assert "Explore North Island" in prompt_text
     assert "Accommodation: NOT YET PRICED" in prompt_text
     assert "Food: NOT YET PRICED" in prompt_text
-    assert "- Explore North Island: Accommodation, Food" in prompt_text
-    assert "Budget backpacking, mostly home-cooked food" in prompt_text
+    assert "I need a full estimate of the cost for this trip. Here is my plan: Budget backpacking, mostly home-cooked food" in prompt_text
 
 
 def test_new_scenario_opens_expanded_in_edit_mode_immediately(seeded_db):
