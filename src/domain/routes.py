@@ -474,14 +474,18 @@ def build_estimate_prompt(
                 booked = component_cost(component, linked_ids, priceable_transactions_df)["booked"]
                 lines.append(f"- {component.name}: KNOWN/BOOKED — {booked:,.2f} NIS")
                 transaction_lines = _linked_transaction_lines(linked_ids, priceable_transactions_df)
-                for transaction_line in transaction_lines:
-                    lines.append(f"  - {transaction_line}")
-                # Only broken out as its own line when it's added on top of
-                # real linked transactions — with none, manual_price alone
-                # already equals the KNOWN/BOOKED total just stated above,
-                # so repeating it here would just say the same number twice.
-                if component.manual_price and transaction_lines:
-                    lines.append(f"  - manual/cash entry: {component.manual_price:,.2f} NIS")
+                # Only broken out into its contributing parts when there's
+                # more than one of them (two+ linked transactions, or a
+                # linked transaction plus a manual/cash entry on top) —
+                # with just a single part, it already equals the
+                # KNOWN/BOOKED total stated above, so listing it again
+                # would just repeat the same NIS figure a second time.
+                manual_contributes = bool(component.manual_price)
+                if len(transaction_lines) + manual_contributes > 1:
+                    for transaction_line in transaction_lines:
+                        lines.append(f"  - {transaction_line}")
+                    if manual_contributes:
+                        lines.append(f"  - manual/cash entry: {component.manual_price:,.2f} NIS")
             else:
                 lines.append(f"- {component.name}: NOT YET PRICED — needs an estimate")
         lines.append("")

@@ -330,6 +330,31 @@ def test_build_estimate_prompt_does_not_repeat_a_manual_price_with_no_linked_tra
     assert "manual/cash entry" not in prompt
 
 
+def test_build_estimate_prompt_does_not_repeat_a_single_linked_transaction():
+    # A single linked transaction and no manual price on top is the same
+    # single "part" as the KNOWN/BOOKED total above it — listing it
+    # again would just repeat the same NIS figure a second time. The
+    # breakdown only earns its place once there's more than one part
+    # (another transaction, or a manual/cash entry) to actually add up.
+    route = routes.Route(route_id=1, name="Trip", notes="", num_travelers=1, travel_style="")
+    scenario = routes.Scenario(
+        scenario_id=1, route_id=1, order_index=1.0, type="flight", label="Chiang Mai to Cairns",
+        start_date=date(2026, 9, 5), duration_days=None, places=None,
+    )
+    component = _component(component_id=1, scenario_id=1, name="Fare", cost_source="fixed", manual_price=0.0)
+    priceable_df = pd.DataFrame([
+        {"transaction_id": 10, "date": datetime(2026, 8, 6), "business_name": "SINGAPORE2479980460", "charged_amount": 4637.09, "charged_currency": "ILS"},
+    ])
+
+    prompt = routes.build_estimate_prompt(
+        route, [scenario], [component], links_by_component={1: [10]}, priceable_transactions_df=priceable_df,
+        historical_df=pd.DataFrame(columns=["date", "phase_name", "business_name", "amount_nis"]),
+    )
+
+    assert "Fare: KNOWN/BOOKED — 4,637.09 NIS" in prompt
+    assert "SINGAPORE2479980460" not in prompt
+
+
 def test_build_estimate_prompt_asks_for_a_full_estimate_even_when_fully_priced():
     # Even with nothing marked NOT YET PRICED, the closing ask is still
     # generic ("infer everything else") rather than special-cased —
