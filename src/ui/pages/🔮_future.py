@@ -689,8 +689,14 @@ def _render_scenario_edit(scenario: routes.Scenario, components: list[routes.Cos
 
         component_fields: dict[int, tuple[str, str | None]] = {}
         if show_simple_price_ui and simple_component is not None:
+            # No manual Price field once a real transaction is linked —
+            # its NIS total is already derived from that transaction (see
+            # component_cost), so there's nothing left for the traveler to
+            # type in; showing an editable box next to it would just
+            # invite a redundant, easily-contradicting second number.
+            simple_linked_ids = links_by_component.get(simple_component.component_id, [])
             simple_price_text = None
-            if not simple_not_booked:
+            if not simple_not_booked and not simple_linked_ids:
                 simple_price_text = st.text_input(
                     "Price (NIS)", value=f"{simple_component.manual_price:g}", key=f"comp_price_{simple_component.component_id}",
                 )
@@ -737,25 +743,33 @@ def _render_scenario_edit(scenario: routes.Scenario, components: list[routes.Cos
             st.markdown("**Component names & prices**")
             for component in sorted(components, key=lambda c: c.component_id):
                 not_booked = not_booked_by_component[component.component_id]
+                linked_ids = links_by_component.get(component.component_id, [])
                 editing_key = f"comp_name_editing_{component.component_id}"
                 editing = st.session_state.get(editing_key, False)
 
                 if editing:
                     comp_name = st.text_input("Name", value=component.name, key=f"comp_name_{component.component_id}")
                     comp_price_text = None
-                    if not not_booked:
+                    # No manual Price field once a real transaction is
+                    # linked — see the matching comment on the simple-price
+                    # UI above for why.
+                    if not not_booked and not linked_ids:
                         comp_price_text = st.text_input(
                             "Price (NIS)", value=f"{component.manual_price:g}", key=f"comp_price_{component.component_id}",
                         )
                     component_fields[component.component_id] = (comp_name, comp_price_text)
                 else:
-                    price_display = "unknown" if not_booked else f"{component.manual_price:,.2f} NIS"
+                    if not_booked:
+                        price_display = "unknown"
+                    else:
+                        booked = routes.component_cost(component, linked_ids, priceable_df)["booked"]
+                        price_display = f"{booked:,.2f} NIS"
                     st.write(f"Name: {component.name}")
                     st.write(f"Price: {price_display}")
                     if st.form_submit_button("✎ Edit", key=f"comp_edit_toggle_{component.component_id}"):
                         toggled_editing_component_id = component.component_id
                     component_fields[component.component_id] = (
-                        component.name, None if not_booked else f"{component.manual_price:g}",
+                        component.name, None if (not_booked or linked_ids) else f"{component.manual_price:g}",
                     )
 
         # "Add a component" is a third submit button on this same form

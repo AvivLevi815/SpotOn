@@ -933,3 +933,46 @@ def test_fixed_component_can_link_a_real_transaction(seeded_db):
     # doesn't count toward booked.
     metrics = {m.label: m.value for m in at.metric}
     assert metrics["Booked / paid total"] == "500 NIS"
+
+    # The read-only row already reflects the derived total, not the
+    # untouched manual_price (still 0) — and editing it offers no Price
+    # field to type a redundant, contradicting second number into.
+    assert any("Price: 500.00 NIS" in w.value for w in at.markdown)
+    _toggle_component_edit(at, component_id=1)
+    assert not any(ti.key == "comp_price_1" for ti in at.text_input)
+
+
+def test_flight_price_field_hidden_once_a_transaction_is_linked(seeded_db):
+    transactions_df = pd.DataFrame([{
+        "project_id": 0, "phase_id": 0, "phase_confidence": 0.0, "transaction_id": 1,
+        "date": datetime(2026, 9, 15), "original_amount": 300.0, "original_currency": "ILS",
+        "charged_amount": 300.0, "charged_currency": "ILS", "business_name": "AirAsia",
+        "is_cash": False, "import_id": 1, "credit_card_enum": 0, "source_row_number": 1,
+    }], columns=TRANSACTION_COLUMNS)
+    imports_df = pd.DataFrame([{
+        "import_id": 1, "provider_id": 0, "statement_period": "2026-09",
+        "raw_file": "cal/2026/09.xlsx", "imported_at": "2026-09-10T00:00:00",
+        "status": "valid", "error_message": pd.NA, "superseded_by": pd.NA, "deleted_at": pd.NA,
+    }], columns=IMPORT_COLUMNS)
+    storage.save(transactions_df, imports_df, seeded_db)
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.button(key="add_scenario_btn_1_1_0").click().run()
+    new_scenario = next(s for s in routes.load_scenarios(seeded_db) if s.scenario_id != 1)
+    at.selectbox(key=f"scn_type_{new_scenario.scenario_id}").select("flight").run()
+    fare = next(c for c in routes.load_cost_components(seeded_db) if c.scenario_id == new_scenario.scenario_id)
+
+    at.checkbox(key=f"comp_notbooked_{fare.component_id}").set_value(False)
+    at.run()
+    assert any(ti.key == f"comp_price_{fare.component_id}" for ti in at.text_input)
+
+    at.text_input(key=f"txn_search_{fare.component_id}").set_value("AirAsia")
+    at.run()
+    at.multiselect(key=f"txn_matches_{fare.component_id}").set_value([1])
+    at.run()
+    at.button(key=f"link_btn_{fare.component_id}").click().run()
+
+    assert not at.exception
+    assert not any(ti.key == f"comp_price_{fare.component_id}" for ti in at.text_input)
