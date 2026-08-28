@@ -73,14 +73,6 @@ def _enter_edit_mode(at, scenario_id=1):
     return at
 
 
-def _toggle_component_edit(at, component_id=1):
-    """A component's Name/Price fields only exist once its own ✎ Edit toggle (a submit button on the shared form) has been clicked — it otherwise shows as plain text."""
-
-    edit_btn = next(b for b in at.button if b.key == f"comp_edit_toggle_{component_id}")
-    edit_btn.click().run()
-    return at
-
-
 def _scenario_label_field(at, scenario_id=1):
     """The Label field's key is suffixed with a generation number that bumps whenever the label is changed programmatically (see _scenario_label_key), so it can't be looked up by a fixed key."""
 
@@ -212,7 +204,6 @@ def test_component_has_no_save_button_of_its_own(seeded_db):
     at.run()
 
     _enter_edit_mode(at)
-    _toggle_component_edit(at)
 
     assert not at.exception
     assert not any(b.key == "comp_save_1" for b in at.button)
@@ -265,7 +256,6 @@ def test_unchecking_not_booked_reveals_price_field(seeded_db):
     at.run()
 
     _enter_edit_mode(at)
-    _toggle_component_edit(at)
     at.checkbox(key="comp_notbooked_1").set_value(False)
     at.run()
 
@@ -280,7 +270,6 @@ def test_entering_a_price_updates_route_totals(seeded_db):
     at.run()
 
     _enter_edit_mode(at)
-    _toggle_component_edit(at)
     at.checkbox(key="comp_notbooked_1").set_value(False)
     at.run()
 
@@ -303,7 +292,6 @@ def test_price_must_be_numeric(seeded_db):
     at.run()
 
     _enter_edit_mode(at)
-    _toggle_component_edit(at)
     at.checkbox(key="comp_notbooked_1").set_value(False)
     at.run()
 
@@ -321,7 +309,6 @@ def test_mixing_fixed_and_estimate_components_on_one_scenario(seeded_db):
     at.run()
 
     _enter_edit_mode(at)
-    _toggle_component_edit(at)
     at.checkbox(key="comp_notbooked_1").set_value(False)
     at.run()
     at.text_input(key="comp_price_1").set_value("200")
@@ -421,37 +408,26 @@ def test_adding_a_component_rejects_a_non_numeric_price(seeded_db):
     assert not any(c.name == "Flight" for c in routes.load_cost_components(seeded_db))
 
 
-def test_existing_component_shows_as_plain_text_by_default(seeded_db):
+def test_existing_component_is_directly_editable_with_no_toggle(seeded_db):
+    # No "view mode" and no "✎ Edit" button to click through first —
+    # opening the scenario for editing shows every component's Name (and
+    # Price, once booked) as an already-editable field.
     at = AppTest.from_file(str(APP_PATH))
     at.run()
 
     _enter_edit_mode(at)
-
-    assert not at.exception
-    assert not any(ti.key == "comp_name_1" for ti in at.text_input)
-    assert any(b.key == "comp_edit_toggle_1" for b in at.button)
-    assert any("Name: Accommodation" in w.value for w in at.markdown)
-    assert any("Price: unknown" in w.value for w in at.markdown)
-
-
-def test_edit_toggle_reveals_editable_name_and_price_fields(seeded_db):
-    at = AppTest.from_file(str(APP_PATH))
-    at.run()
-
-    _enter_edit_mode(at)
-    _toggle_component_edit(at)
 
     assert not at.exception
     assert at.text_input(key="comp_name_1").value == "Accommodation"
     assert not any(b.key == "comp_edit_toggle_1" for b in at.button)
+    assert not any("Name: Accommodation" in w.value for w in at.markdown)
 
 
-def test_editing_an_existing_component_via_the_pencil_saves_correctly(seeded_db):
+def test_editing_an_existing_components_name_saves_correctly(seeded_db):
     at = AppTest.from_file(str(APP_PATH))
     at.run()
 
     _enter_edit_mode(at)
-    _toggle_component_edit(at)
     at.text_input(key="comp_name_1").set_value("Hotel")
     at.button(key="scn_save_1").click().run()
 
@@ -815,7 +791,6 @@ def test_adding_a_component_saves_other_pending_edits_too(seeded_db):
     at.run()
 
     _enter_edit_mode(at)
-    _toggle_component_edit(at)
     at.checkbox(key="comp_notbooked_1").set_value(False)
     at.run()
     at.text_input(key="comp_price_1").set_value("450")
@@ -972,16 +947,10 @@ def test_fixed_component_can_link_a_real_transaction(seeded_db):
     metrics = {m.label: m.value for m in at.metric}
     assert metrics["Booked / paid total"] == "500 NIS"
 
-    # Unchecking "Price unknown" auto-opens this component's editable
-    # row (see _render_component_controls); collapse back to view mode
-    # to check its read-only display, which already reflects the
-    # derived total, not the untouched manual_price (still 0) — and
-    # editing it offers no Price field to type a redundant,
-    # contradicting second number into.
-    at.session_state["comp_name_editing_1"] = False
-    at.run()
-    assert any("Price: 500.00 NIS" in w.value for w in at.markdown)
-    _toggle_component_edit(at, component_id=1)
+    # The live "Cost components" card already reflects the derived
+    # total, and the Name/Price form below offers no Price field to type
+    # a redundant, contradicting second number into.
+    assert any("500.00 NIS" in c.value for c in at.caption)
     assert not any(ti.key == "comp_price_1" for ti in at.text_input)
 
 
