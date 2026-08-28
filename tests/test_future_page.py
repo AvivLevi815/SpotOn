@@ -187,6 +187,25 @@ def test_places_field_is_labeled_notes_optional(seeded_db):
     assert at.text_input(key="scn_places_1").label == "notes (optional)"
 
 
+def test_unchecking_price_unknown_opens_the_price_field_without_a_separate_edit_click(seeded_db):
+    # For a Destination (or any multi-component) scenario, booking a
+    # component should be as direct as it already is for Flight/Other:
+    # unchecking "Price unknown" alone is enough to reveal that
+    # component's manual Price field, with no extra "✎ Edit" click first.
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    _enter_edit_mode(at)
+    assert not any(ti.key == "comp_price_1" for ti in at.text_input)
+
+    at.checkbox(key="comp_notbooked_1").set_value(False)
+    at.run()
+
+    assert not at.exception
+    assert any(ti.key == "comp_name_1" for ti in at.text_input)
+    assert any(ti.key == "comp_price_1" for ti in at.text_input)
+
+
 def test_component_has_no_save_button_of_its_own(seeded_db):
     # Only the node's own bottom Save button commits component edits now.
     at = AppTest.from_file(str(APP_PATH))
@@ -953,9 +972,14 @@ def test_fixed_component_can_link_a_real_transaction(seeded_db):
     metrics = {m.label: m.value for m in at.metric}
     assert metrics["Booked / paid total"] == "500 NIS"
 
-    # The read-only row already reflects the derived total, not the
-    # untouched manual_price (still 0) — and editing it offers no Price
-    # field to type a redundant, contradicting second number into.
+    # Unchecking "Price unknown" auto-opens this component's editable
+    # row (see _render_component_controls); collapse back to view mode
+    # to check its read-only display, which already reflects the
+    # derived total, not the untouched manual_price (still 0) — and
+    # editing it offers no Price field to type a redundant,
+    # contradicting second number into.
+    at.session_state["comp_name_editing_1"] = False
+    at.run()
     assert any("Price: 500.00 NIS" in w.value for w in at.markdown)
     _toggle_component_edit(at, component_id=1)
     assert not any(ti.key == "comp_price_1" for ti in at.text_input)

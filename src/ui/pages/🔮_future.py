@@ -524,11 +524,20 @@ def _render_component_controls(component: routes.CostComponent, linked_ids: list
 
         if not not_booked:
             _render_component_transaction_linker(component, linked_ids, priceable_df, links_all)
+            if not linked_ids:
+                st.caption("Or type a price above, in **Component names & prices**.")
 
         new_not_booked = st.checkbox("Price unknown", value=not_booked, key=notbooked_key)
         new_cost_source = "estimate" if new_not_booked else "fixed"
         if new_cost_source != component.cost_source:
             _save_component(dataclasses.replace(component, cost_source=new_cost_source))
+            if new_cost_source == "fixed":
+                # Booking it is exactly the moment a manual price becomes
+                # enterable (see _render_scenario_edit) — jump straight
+                # into that component's editable Name/Price row instead
+                # of leaving the user to separately find and click its
+                # own ✎ Edit button after scrolling back up.
+                st.session_state[f"comp_name_editing_{component.component_id}"] = True
             st.rerun()
 
         if not_booked:
@@ -762,6 +771,13 @@ def _render_scenario_edit(scenario: routes.Scenario, components: list[routes.Cos
                         comp_price_text = st.text_input(
                             "Price (NIS)", value=f"{component.manual_price:g}", key=f"comp_price_{component.component_id}",
                         )
+                    elif not_booked:
+                        # Nothing to price yet — uncheck "Price unknown" in
+                        # this component's own card, in Cost components
+                        # below, to set a price or link a transaction; that
+                        # immediately reopens this row with the Price field
+                        # showing (see _render_component_controls).
+                        st.caption("Uncheck \"Price unknown\" in Cost components below to set a price.")
                     component_fields[component.component_id] = (comp_name, comp_price_text)
                 else:
                     if not_booked:
