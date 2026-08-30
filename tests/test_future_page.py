@@ -183,7 +183,8 @@ def test_unchecking_price_unknown_opens_the_price_field_without_a_separate_edit_
     # For a Destination (or any multi-component) scenario, booking a
     # component should be as direct as it already is for Flight/Other:
     # unchecking "Price unknown" alone is enough to reveal that
-    # component's manual Price field, with no extra "✎ Edit" click first.
+    # component's manual Price field, right there in its own live card,
+    # with no extra "✎ Edit" click and no need to visit the form below.
     at = AppTest.from_file(str(APP_PATH))
     at.run()
 
@@ -194,21 +195,27 @@ def test_unchecking_price_unknown_opens_the_price_field_without_a_separate_edit_
     at.run()
 
     assert not at.exception
-    assert any(ti.key == "comp_name_1" for ti in at.text_input)
     assert any(ti.key == "comp_price_1" for ti in at.text_input)
 
 
-def test_component_has_no_save_button_of_its_own(seeded_db):
-    # Only the node's own bottom Save button commits component edits now.
+def test_component_price_saves_with_its_own_button_not_the_scenarios(seeded_db):
+    # A component's price is its own immediate action (like linking a
+    # transaction), with its own "Save price" button — separate from the
+    # scenario's Save button below, which only ever commits Label/dates/
+    # notes. Name is no longer an editable field anywhere.
     at = AppTest.from_file(str(APP_PATH))
     at.run()
 
     _enter_edit_mode(at)
 
     assert not at.exception
-    assert not any(b.key == "comp_save_1" for b in at.button)
-    assert any(ti.key == "comp_name_1" for ti in at.text_input)
+    assert not any(ti.key == "comp_name_1" for ti in at.text_input)
     assert any(b.key == "scn_save_1" for b in at.button)
+
+    at.checkbox(key="comp_notbooked_1").set_value(False)
+    at.run()
+
+    assert any(b.key == "comp_price_save_1" for b in at.button)
 
 
 def test_scenario_label_can_be_renamed(seeded_db):
@@ -274,7 +281,7 @@ def test_entering_a_price_updates_route_totals(seeded_db):
     at.run()
 
     at.text_input(key="comp_price_1").set_value("250")
-    at.button(key="scn_save_1").click().run()
+    at.button(key="comp_price_save_1").click().run()
 
     assert not at.exception
     updated = next(c for c in routes.load_cost_components(seeded_db) if c.component_id == 1)
@@ -296,7 +303,7 @@ def test_price_must_be_numeric(seeded_db):
     at.run()
 
     at.text_input(key="comp_price_1").set_value("not a number")
-    at.button(key="scn_save_1").click().run()
+    at.button(key="comp_price_save_1").click().run()
 
     assert not at.exception
     assert any("must be a number" in e.value for e in at.error)
@@ -312,7 +319,7 @@ def test_mixing_fixed_and_estimate_components_on_one_scenario(seeded_db):
     at.checkbox(key="comp_notbooked_1").set_value(False)
     at.run()
     at.text_input(key="comp_price_1").set_value("200")
-    at.button(key="scn_save_1").click().run()
+    at.button(key="comp_price_save_1").click().run()
 
     assert not at.exception
     accommodation = next(c for c in routes.load_cost_components(seeded_db) if c.component_id == 1)
@@ -408,32 +415,20 @@ def test_adding_a_component_rejects_a_non_numeric_price(seeded_db):
     assert not any(c.name == "Flight" for c in routes.load_cost_components(seeded_db))
 
 
-def test_existing_component_is_directly_editable_with_no_toggle(seeded_db):
-    # No "view mode" and no "✎ Edit" button to click through first —
-    # opening the scenario for editing shows every component's Name (and
-    # Price, once booked) as an already-editable field.
+def test_component_names_and_prices_is_a_read_only_recap(seeded_db):
+    # "Component names & prices" is no longer where a component is
+    # edited — see Cost components above for that — it's a plain recap
+    # of what's already saved: no Name field, no Price field, no toggle.
     at = AppTest.from_file(str(APP_PATH))
     at.run()
 
     _enter_edit_mode(at)
 
     assert not at.exception
-    assert at.text_input(key="comp_name_1").value == "Accommodation"
+    assert not any(ti.key == "comp_name_1" for ti in at.text_input)
     assert not any(b.key == "comp_edit_toggle_1" for b in at.button)
-    assert not any("Name: Accommodation" in w.value for w in at.markdown)
-
-
-def test_editing_an_existing_components_name_saves_correctly(seeded_db):
-    at = AppTest.from_file(str(APP_PATH))
-    at.run()
-
-    _enter_edit_mode(at)
-    at.text_input(key="comp_name_1").set_value("Hotel")
-    at.button(key="scn_save_1").click().run()
-
-    assert not at.exception
-    updated = next(c for c in routes.load_cost_components(seeded_db) if c.component_id == 1)
-    assert updated.name == "Hotel"
+    assert any("Name: Accommodation" in w.value for w in at.markdown)
+    assert any("Price: unknown" in w.value for w in at.markdown)
 
 
 def test_component_can_be_added_and_removed(seeded_db):
@@ -782,11 +777,12 @@ def test_adding_a_component_stays_in_edit_mode(seeded_db):
     assert _new_component_name_field(at).value == ""
 
 
-def test_adding_a_component_saves_other_pending_edits_too(seeded_db):
-    # Regression test: typing a price for an existing component, then
-    # clicking "Add component" without saving first, used to discard
-    # that price — "Add a component" was its own separate form, and only
-    # a form's own submit button commits that form's pending values.
+def test_adding_a_component_does_not_touch_another_components_unsaved_price(seeded_db):
+    # Each component's price now saves itself immediately via its own
+    # "Save price" button (see _render_component_controls) — typing into
+    # one but never clicking that button, then adding a new component
+    # elsewhere (its own separate form), leaves the untouched one
+    # exactly as it was before.
     at = AppTest.from_file(str(APP_PATH))
     at.run()
 
@@ -802,8 +798,7 @@ def test_adding_a_component_saves_other_pending_edits_too(seeded_db):
     assert not at.exception
     assert any(c.name == "Insurance" for c in routes.load_cost_components(seeded_db))
     accommodation = next(c for c in routes.load_cost_components(seeded_db) if c.component_id == 1)
-    assert accommodation.cost_source == "fixed"
-    assert accommodation.manual_price == 450.0
+    assert accommodation.manual_price == 0.0
 
 
 def test_plus_between_two_nodes_inserts_at_the_midpoint_order_index(two_scenario_db):
