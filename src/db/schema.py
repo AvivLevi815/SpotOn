@@ -67,6 +67,7 @@ ROUTE_COLUMNS = [
     "name",
     "notes",
     "num_travelers",
+    "travel_style",
 ]
 
 SCENARIO_COLUMNS = [

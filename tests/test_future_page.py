@@ -25,7 +25,7 @@ def route_only_db(empty_db):
     """A route with no scenarios yet, for exercising the empty-state single "+" tile."""
 
     routes.save_routes([
-        routes.Route(route_id=1, name="Tasmania to NZ", notes="First cut", num_travelers=2),
+        routes.Route(route_id=1, name="Tasmania to NZ", notes="First cut", num_travelers=2, travel_style=""),
     ], empty_db)
     return empty_db
 
@@ -33,7 +33,7 @@ def route_only_db(empty_db):
 @pytest.fixture
 def seeded_db(empty_db):
     routes.save_routes([
-        routes.Route(route_id=1, name="Tasmania to NZ", notes="First cut", num_travelers=2),
+        routes.Route(route_id=1, name="Tasmania to NZ", notes="First cut", num_travelers=2, travel_style=""),
     ], empty_db)
     routes.save_scenarios([
         routes.Scenario(
@@ -69,14 +69,6 @@ def _enter_edit_mode(at, scenario_id=1):
     """Clicking a card's ✎ button is how edit-mode widgets become reachable — they don't exist in the default read-only view."""
 
     edit_btn = next(b for b in at.button if b.key == f"node_edit_{scenario_id}")
-    edit_btn.click().run()
-    return at
-
-
-def _toggle_component_edit(at, component_id=1):
-    """A component's Name/Price fields only exist once its own ✎ Edit toggle (a submit button on the shared form) has been clicked — it otherwise shows as plain text."""
-
-    edit_btn = next(b for b in at.button if b.key == f"comp_edit_toggle_{component_id}")
     edit_btn.click().run()
     return at
 
@@ -187,13 +179,31 @@ def test_places_field_is_labeled_notes_optional(seeded_db):
     assert at.text_input(key="scn_places_1").label == "notes (optional)"
 
 
+def test_unchecking_price_unknown_opens_the_price_field_without_a_separate_edit_click(seeded_db):
+    # For a Destination (or any multi-component) scenario, booking a
+    # component should be as direct as it already is for Flight/Other:
+    # unchecking "Price unknown" alone is enough to reveal that
+    # component's manual Price field, with no extra "✎ Edit" click first.
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    _enter_edit_mode(at)
+    assert not any(ti.key == "comp_price_1" for ti in at.text_input)
+
+    at.checkbox(key="comp_notbooked_1").set_value(False)
+    at.run()
+
+    assert not at.exception
+    assert any(ti.key == "comp_name_1" for ti in at.text_input)
+    assert any(ti.key == "comp_price_1" for ti in at.text_input)
+
+
 def test_component_has_no_save_button_of_its_own(seeded_db):
     # Only the node's own bottom Save button commits component edits now.
     at = AppTest.from_file(str(APP_PATH))
     at.run()
 
     _enter_edit_mode(at)
-    _toggle_component_edit(at)
 
     assert not at.exception
     assert not any(b.key == "comp_save_1" for b in at.button)
@@ -246,7 +256,6 @@ def test_unchecking_not_booked_reveals_price_field(seeded_db):
     at.run()
 
     _enter_edit_mode(at)
-    _toggle_component_edit(at)
     at.checkbox(key="comp_notbooked_1").set_value(False)
     at.run()
 
@@ -261,7 +270,6 @@ def test_entering_a_price_updates_route_totals(seeded_db):
     at.run()
 
     _enter_edit_mode(at)
-    _toggle_component_edit(at)
     at.checkbox(key="comp_notbooked_1").set_value(False)
     at.run()
 
@@ -284,7 +292,6 @@ def test_price_must_be_numeric(seeded_db):
     at.run()
 
     _enter_edit_mode(at)
-    _toggle_component_edit(at)
     at.checkbox(key="comp_notbooked_1").set_value(False)
     at.run()
 
@@ -302,7 +309,6 @@ def test_mixing_fixed_and_estimate_components_on_one_scenario(seeded_db):
     at.run()
 
     _enter_edit_mode(at)
-    _toggle_component_edit(at)
     at.checkbox(key="comp_notbooked_1").set_value(False)
     at.run()
     at.text_input(key="comp_price_1").set_value("200")
@@ -402,37 +408,26 @@ def test_adding_a_component_rejects_a_non_numeric_price(seeded_db):
     assert not any(c.name == "Flight" for c in routes.load_cost_components(seeded_db))
 
 
-def test_existing_component_shows_as_plain_text_by_default(seeded_db):
+def test_existing_component_is_directly_editable_with_no_toggle(seeded_db):
+    # No "view mode" and no "✎ Edit" button to click through first —
+    # opening the scenario for editing shows every component's Name (and
+    # Price, once booked) as an already-editable field.
     at = AppTest.from_file(str(APP_PATH))
     at.run()
 
     _enter_edit_mode(at)
-
-    assert not at.exception
-    assert not any(ti.key == "comp_name_1" for ti in at.text_input)
-    assert any(b.key == "comp_edit_toggle_1" for b in at.button)
-    assert any("Name: Accommodation" in w.value for w in at.markdown)
-    assert any("Price: unknown" in w.value for w in at.markdown)
-
-
-def test_edit_toggle_reveals_editable_name_and_price_fields(seeded_db):
-    at = AppTest.from_file(str(APP_PATH))
-    at.run()
-
-    _enter_edit_mode(at)
-    _toggle_component_edit(at)
 
     assert not at.exception
     assert at.text_input(key="comp_name_1").value == "Accommodation"
     assert not any(b.key == "comp_edit_toggle_1" for b in at.button)
+    assert not any("Name: Accommodation" in w.value for w in at.markdown)
 
 
-def test_editing_an_existing_component_via_the_pencil_saves_correctly(seeded_db):
+def test_editing_an_existing_components_name_saves_correctly(seeded_db):
     at = AppTest.from_file(str(APP_PATH))
     at.run()
 
     _enter_edit_mode(at)
-    _toggle_component_edit(at)
     at.text_input(key="comp_name_1").set_value("Hotel")
     at.button(key="scn_save_1").click().run()
 
@@ -573,6 +568,20 @@ def test_flight_scenario_shows_a_simplified_price_field_not_the_component_list(s
     assert not any("Component names & prices" in w.value for w in at.markdown)
 
 
+def test_flight_scenario_labels_start_date_departure_and_hides_end_date(seeded_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.button(key="add_scenario_btn_1_1_0").click().run()
+    new_scenario = next(s for s in routes.load_scenarios(seeded_db) if s.scenario_id != 1)
+    at.selectbox(key=f"scn_type_{new_scenario.scenario_id}").select("flight").run()
+
+    assert not at.exception
+    date_input = at.date_input(key=f"scn_date_{new_scenario.scenario_id}")
+    assert date_input.label == "Departure date"
+    assert not any(di.key == f"scn_enddate_{new_scenario.scenario_id}" for di in at.date_input)
+
+
 def test_flight_scenario_price_field_appears_once_unchecked(seeded_db):
     at = AppTest.from_file(str(APP_PATH))
     at.run()
@@ -636,6 +645,99 @@ def test_flight_scenario_with_multiple_components_falls_back_to_the_list(seeded_
     assert any("Component names & prices" in w.value for w in at.markdown)
 
 
+def test_other_scenario_shows_a_simplified_price_field_with_a_cost_component(seeded_db):
+    # "Other" shares Flight's simple-price UI (see
+    # routes.TYPES_WITH_SIMPLE_PRICE_UI), just with a generic "Cost"
+    # component instead of "Fare".
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.button(key="add_scenario_btn_1_1_0").click().run()
+    new_scenario = next(s for s in routes.load_scenarios(seeded_db) if s.scenario_id != 1)
+    at.selectbox(key=f"scn_type_{new_scenario.scenario_id}").select("other").run()
+
+    assert not at.exception
+    cost = next(c for c in routes.load_cost_components(seeded_db) if c.scenario_id == new_scenario.scenario_id)
+    assert cost.name == "Cost"
+    assert any(cb.key == f"comp_notbooked_{cost.component_id}" for cb in at.checkbox)
+    assert not any(ti.key == f"comp_name_{cost.component_id}" for ti in at.text_input)
+    assert not any("Component names & prices" in w.value for w in at.markdown)
+
+
+def test_other_scenario_labels_start_date_plainly_and_hides_end_date(seeded_db):
+    # Unlike Flight, "Other" isn't a departure — the date field keeps its
+    # plain "Start date" label — but it still hides End date, same as
+    # Flight, since it's a single-day scenario too.
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.button(key="add_scenario_btn_1_1_0").click().run()
+    new_scenario = next(s for s in routes.load_scenarios(seeded_db) if s.scenario_id != 1)
+    at.selectbox(key=f"scn_type_{new_scenario.scenario_id}").select("other").run()
+
+    assert not at.exception
+    date_input = at.date_input(key=f"scn_date_{new_scenario.scenario_id}")
+    assert date_input.label == "Start date"
+    assert not any(di.key == f"scn_enddate_{new_scenario.scenario_id}" for di in at.date_input)
+
+
+def test_other_scenario_price_saves_correctly(seeded_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.button(key="add_scenario_btn_1_1_0").click().run()
+    new_scenario = next(s for s in routes.load_scenarios(seeded_db) if s.scenario_id != 1)
+    at.selectbox(key=f"scn_type_{new_scenario.scenario_id}").select("other").run()
+    cost = next(c for c in routes.load_cost_components(seeded_db) if c.scenario_id == new_scenario.scenario_id)
+
+    at.checkbox(key=f"comp_notbooked_{cost.component_id}").set_value(False)
+    at.run()
+    at.text_input(key=f"comp_price_{cost.component_id}").set_value("120")
+    at.button(key=f"scn_save_{new_scenario.scenario_id}").click().run()
+
+    assert not at.exception
+    updated = next(c for c in routes.load_cost_components(seeded_db) if c.component_id == cost.component_id)
+    assert updated.cost_source == "fixed"
+    assert updated.manual_price == 120.0
+
+
+def test_estimate_prompt_persists_travel_style_and_marks_unpriced_components(seeded_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.text_area(key="route_travel_style_1").set_value("Budget backpacking, mostly home-cooked food")
+    at.button(key="estimate_prompt_generate_1").click().run()
+
+    assert not at.exception
+    updated_route = next(r for r in routes.load_routes(seeded_db) if r.route_id == 1)
+    assert updated_route.travel_style == "Budget backpacking, mostly home-cooked food"
+
+    prompt_text = at.code[0].value
+    assert "Explore North Island" in prompt_text
+    assert "Accommodation: NOT YET PRICED" in prompt_text
+    assert "Food: NOT YET PRICED" in prompt_text
+    assert "I need a full estimate of the cost for this trip. Here is my plan: Budget backpacking, mostly home-cooked food" in prompt_text
+
+
+def test_estimate_prompt_regenerates_on_every_click_not_just_the_first(seeded_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.text_area(key="route_travel_style_1").set_value("First plan")
+    at.button(key="estimate_prompt_generate_1").click().run()
+
+    assert not at.exception
+    assert "First plan" in at.code[0].value
+
+    at.text_area(key="route_travel_style_1").set_value("Second, different plan")
+    at.button(key="estimate_prompt_generate_1").click().run()
+
+    assert not at.exception
+    assert "Second, different plan" in at.code[0].value
+    assert "First plan" not in at.code[0].value
+    assert routes.load_routes(seeded_db)[0].travel_style == "Second, different plan"
+
+
 def test_new_scenario_opens_expanded_in_edit_mode_immediately(seeded_db):
     at = AppTest.from_file(str(APP_PATH))
     at.run()
@@ -689,7 +791,6 @@ def test_adding_a_component_saves_other_pending_edits_too(seeded_db):
     at.run()
 
     _enter_edit_mode(at)
-    _toggle_component_edit(at)
     at.checkbox(key="comp_notbooked_1").set_value(False)
     at.run()
     at.text_input(key="comp_price_1").set_value("450")
@@ -845,3 +946,45 @@ def test_fixed_component_can_link_a_real_transaction(seeded_db):
     # doesn't count toward booked.
     metrics = {m.label: m.value for m in at.metric}
     assert metrics["Booked / paid total"] == "500 NIS"
+
+    # The live "Cost components" card already reflects the derived
+    # total, and the Name/Price form below offers no Price field to type
+    # a redundant, contradicting second number into.
+    assert any("500.00 NIS" in c.value for c in at.caption)
+    assert not any(ti.key == "comp_price_1" for ti in at.text_input)
+
+
+def test_flight_price_field_hidden_once_a_transaction_is_linked(seeded_db):
+    transactions_df = pd.DataFrame([{
+        "project_id": 0, "phase_id": 0, "phase_confidence": 0.0, "transaction_id": 1,
+        "date": datetime(2026, 9, 15), "original_amount": 300.0, "original_currency": "ILS",
+        "charged_amount": 300.0, "charged_currency": "ILS", "business_name": "AirAsia",
+        "is_cash": False, "import_id": 1, "credit_card_enum": 0, "source_row_number": 1,
+    }], columns=TRANSACTION_COLUMNS)
+    imports_df = pd.DataFrame([{
+        "import_id": 1, "provider_id": 0, "statement_period": "2026-09",
+        "raw_file": "cal/2026/09.xlsx", "imported_at": "2026-09-10T00:00:00",
+        "status": "valid", "error_message": pd.NA, "superseded_by": pd.NA, "deleted_at": pd.NA,
+    }], columns=IMPORT_COLUMNS)
+    storage.save(transactions_df, imports_df, seeded_db)
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.button(key="add_scenario_btn_1_1_0").click().run()
+    new_scenario = next(s for s in routes.load_scenarios(seeded_db) if s.scenario_id != 1)
+    at.selectbox(key=f"scn_type_{new_scenario.scenario_id}").select("flight").run()
+    fare = next(c for c in routes.load_cost_components(seeded_db) if c.scenario_id == new_scenario.scenario_id)
+
+    at.checkbox(key=f"comp_notbooked_{fare.component_id}").set_value(False)
+    at.run()
+    assert any(ti.key == f"comp_price_{fare.component_id}" for ti in at.text_input)
+
+    at.text_input(key=f"txn_search_{fare.component_id}").set_value("AirAsia")
+    at.run()
+    at.multiselect(key=f"txn_matches_{fare.component_id}").set_value([1])
+    at.run()
+    at.button(key=f"link_btn_{fare.component_id}").click().run()
+
+    assert not at.exception
+    assert not any(ti.key == f"comp_price_{fare.component_id}" for ti in at.text_input)
