@@ -4,7 +4,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from src.pipelines import ingestAll
+from src.pipelines import cal_fetch, ingestAll
 
 MONTH_NAMES = [
     "January", "February", "March", "April", "May", "June",
@@ -96,5 +96,36 @@ def do_upload(target_path: Path, uploaded_file, db_dir: Path, raw_dir: Path, upl
         status.update(label=f"Ingested {target_path.name} successfully.", state="complete")
 
     bump_uploader_key(uploader_key_base)
+    time.sleep(1)
+    st.rerun()
+
+
+def do_cal_fetch(db_dir: Path) -> None:
+    """
+    Manual "Fetch CAL now" action — always runs (unlike the once/day
+    automatic check in cal_fetch.maybe_auto_fetch, a UI-triggered click is
+    never throttled), via the same running/error/complete st.status shape
+    as do_upload(). Also records today's fetch date on success, so it
+    correctly suppresses a redundant automatic attempt later the same
+    day.
+    """
+
+    with st.status("Logging into CAL and checking for new transactions...", state="running") as status:
+        try:
+            result = cal_fetch.run_cal_fetch(db_dir=db_dir)
+        except cal_fetch.CalCredentialsMissingError:
+            status.update(label="No CAL credentials saved — set them on the CAL Settings page first.", state="error")
+            return
+        except Exception as exc:
+            status.update(label=f"CAL fetch failed: {exc}", state="error")
+            return
+
+        cal_fetch.record_fetch_date(db_dir=db_dir)
+        status.update(
+            label=f"Added {result.inserted_count} new transaction(s) "
+                  f"({result.skipped_existing_count} already on file).",
+            state="complete",
+        )
+
     time.sleep(1)
     st.rerun()

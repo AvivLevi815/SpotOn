@@ -11,7 +11,7 @@ import streamlit as st
 from src.db import storage
 from src.domain import amount_overrides, phases
 from src.parsers import currency as currency_module
-from src.pipelines import ingestAll
+from src.pipelines import cal_fetch, ingestAll
 from src.reports import phase_summary
 from src.ui import widgets
 
@@ -452,9 +452,32 @@ def _render_add_project_form():
             st.rerun()
 
 
+def _maybe_run_cal_auto_fetch(db_dir) -> None:
+    """
+    Runs at most once per calendar day (see cal_fetch.maybe_auto_fetch) —
+    cheap to call on every rerun since it's a near-instant no-op on every
+    call after the first one each day. A login/scrape failure (wrong
+    saved password, CAL site drift, network issue) is shown as a
+    dismissible warning rather than raised, since the rest of the page
+    (today's already-ingested data) must still render either way.
+    """
+
+    try:
+        result = cal_fetch.maybe_auto_fetch(db_dir)
+    except Exception as exc:
+        st.warning(f"CAL auto-fetch didn't complete today: {exc}")
+        return
+
+    if result is not None and result.inserted_count > 0:
+        st.success(f"CAL auto-fetch: added {result.inserted_count} new transaction(s).")
+
+
 def main():
     st.set_page_config(page_title="Phase Review", layout="wide")
     st.title("Transaction Phase Review")
+
+    with st.spinner("Checking CAL for new transactions..."):
+        _maybe_run_cal_auto_fetch(DB_DIR)
 
     # Popped (not just read) so the dialog only opens once, right after
     # the rerun that follows a successful "Add phase" submit, and doesn't

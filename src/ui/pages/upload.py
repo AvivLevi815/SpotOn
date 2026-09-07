@@ -114,5 +114,16 @@ def main():
     if confirm_clicked:
         widgets.do_upload(target_path, uploaded_file, DB_DIR, RAW_DIR, "upload_file")
 
+    st.divider()
+
+    st.subheader("CAL auto-fetch")
+    st.caption(
+        "Logs into CAL and adds any new transactions for the current month "
+        "— existing transactions are never changed. Also runs automatically, "
+        "at most once a day, when the app starts."
+    )
+    if st.button("Fetch CAL now", key="fetch_cal_now_button"):
+        widgets.do_cal_fetch(DB_DIR)
+
 
 main()

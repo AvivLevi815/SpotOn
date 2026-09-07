@@ -73,6 +73,41 @@ def _row_selectbox_keys(at):
     return [sb.key for sb in at.selectbox if sb.key.startswith("phase_")]
 
 
+def test_cal_auto_fetch_scraper_failure_does_not_crash_the_page(seeded_db, monkeypatch):
+    from src.domain import cal_credentials
+    from src.scrapers import cal_scraper
+
+    monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
+    monkeypatch.setattr(cal_credentials, "get_credentials", lambda: ("aviv", "hunter2"))
+
+    def fail(*args, **kwargs):
+        raise cal_scraper.CalScraperError("site structure changed")
+
+    monkeypatch.setattr(cal_scraper, "fetch_current_month_transactions", fail)
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    assert not at.exception
+    assert any("CAL auto-fetch didn't complete today" in w.value for w in at.warning)
+    # The rest of the page still rendered normally despite the failure.
+    assert _row_selectbox_keys(at) == ["phase_2"]
+
+
+def test_cal_auto_fetch_skips_silently_with_no_saved_credentials(seeded_db, monkeypatch):
+    from src.domain import cal_credentials
+
+    monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
+    monkeypatch.setattr(cal_credentials, "get_credentials", lambda: None)
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    assert not at.exception
+    assert not at.warning
+    assert _row_selectbox_keys(at) == ["phase_2"]
+
+
 def test_default_view_shows_the_latest_year_and_month(seeded_db, monkeypatch):
     monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
 

@@ -85,3 +85,24 @@ def test_upload_page_shows_nothing_for_a_month_with_no_active_file(seeded_env):
     assert not at.exception
     assert any("Nothing on file" in c.value for c in at.caption)
     assert not any(b.label == "✕" for b in at.button)
+
+
+def test_fetch_cal_now_button_is_present(seeded_env):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    assert not at.exception
+    assert any(b.label == "Fetch CAL now" for b in at.button)
+
+
+def test_fetch_cal_now_without_saved_credentials_shows_error_status(seeded_env, monkeypatch):
+    from src.domain import cal_credentials
+
+    monkeypatch.setattr(cal_credentials, "get_credentials", lambda: None)
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+    at.button(key="fetch_cal_now_button").click().run()
+
+    assert not at.exception
+    assert any("No CAL credentials saved" in s.label for s in at.status)

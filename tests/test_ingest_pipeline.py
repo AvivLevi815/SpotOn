@@ -1,6 +1,10 @@
-from datetime import datetime
+from datetime import date, datetime
+
+import pandas as pd
 
 from src.db import storage
+from src.db.schema import IMPORT_COLUMNS, TRANSACTION_COLUMNS
+from src.domain import phases
 from src.pipelines import ingestAll
 
 
@@ -83,6 +87,88 @@ def test_reprocessing_one_statement_preserves_others(tmp_path, make_cal_workbook
     active_names = sorted(active["business_name"])
 
     assert active_names == ["JULY STORE V2", "JUNE STORE"]
+
+
+def test_statement_row_matching_a_different_source_is_forced_unassigned(
+    tmp_path, make_cal_workbook,
+):
+    # Simulates the CAL auto-scraper (a different provider_id/statement_period,
+    # in practice CAL_SCRAPE_PROVIDER_ID) having already recorded this exact
+    # transaction before the real statement gets uploaded.
+    db_dir = tmp_path / "db"
+    phases.save_projects(
+        [phases.Project(project_id=1, name="Trip", start_date=date(2026, 1, 1), end_date=date(2026, 12, 31))],
+        db_dir,
+    )
+    phases.save_phases(
+        [phases.Phase(phase_id=1, project_id=1, name="Australia", start_date=date(2026, 7, 1), end_date=date(2026, 7, 31))],
+        db_dir,
+    )
+
+    scraped_row = {
+        "project_id": 1, "phase_id": 1, "phase_confidence": 1.0, "transaction_id": 1,
+        "date": datetime(2026, 7, 1), "original_amount": 10.0, "original_currency": "ILS",
+        "charged_amount": 10.0, "charged_currency": "ILS", "business_name": "CAL STORE",
+        "is_cash": False, "import_id": 1, "credit_card_enum": 3, "source_row_number": 1,
+    }
+    scraped_import = {
+        "import_id": 1, "provider_id": 3, "statement_period": "2026-07",
+        "raw_file": "cal-scrape-2026-07", "imported_at": "2026-07-01T00:00:00",
+        "status": "valid", "error_message": pd.NA, "superseded_by": pd.NA, "deleted_at": pd.NA,
+    }
+    storage.save(
+        pd.DataFrame([scraped_row], columns=TRANSACTION_COLUMNS),
+        pd.DataFrame([scraped_import], columns=IMPORT_COLUMNS),
+        db_dir,
+    )
+
+    july_path = make_cal_workbook(
+        [_cal_section("CAL STORE", datetime(2026, 7, 1))],
+        filename="cal/2026/07.xlsx",
+    )
+    results = ingestAll.ingest(files=[july_path], db_dir=db_dir, raw_dir=tmp_path)
+    assert all(r.error is None for r in results)
+
+    active = storage.load_active_transactions(db_dir)
+    statement_row = active[active["import_id"] == 2].iloc[0]
+
+    assert statement_row["project_id"] == 0
+    assert statement_row["phase_id"] == 0
+    # The original scraped row is untouched and keeps its own phase.
+    scraped_active = active[active["import_id"] == 1].iloc[0]
+    assert scraped_active["project_id"] == 1
+    assert scraped_active["phase_id"] == 1
+
+
+def test_reuploading_same_statement_is_not_treated_as_a_cross_source_duplicate(
+    tmp_path, make_cal_workbook,
+):
+    db_dir = tmp_path / "db"
+    phases.save_projects(
+        [phases.Project(project_id=1, name="Trip", start_date=date(2026, 1, 1), end_date=date(2026, 12, 31))],
+        db_dir,
+    )
+    phases.save_phases(
+        [phases.Phase(phase_id=1, project_id=1, name="Australia", start_date=date(2026, 7, 1), end_date=date(2026, 7, 31))],
+        db_dir,
+    )
+
+    july_path = make_cal_workbook(
+        [_cal_section("CAL STORE", datetime(2026, 7, 1))],
+        filename="cal/2026/07.xlsx",
+    )
+    ingestAll.ingest(files=[july_path], db_dir=db_dir, raw_dir=tmp_path)
+
+    # Re-upload the identical statement content — same provider_id/statement_period
+    # as its own predecessor, which this ingest is about to supersede. Must
+    # NOT be treated as a cross-source duplicate of itself.
+    results = ingestAll.ingest(files=[july_path], db_dir=db_dir, raw_dir=tmp_path)
+    assert all(r.error is None for r in results)
+
+    active = storage.load_active_transactions(db_dir)
+    assert len(active) == 1
+    assert active.iloc[0]["project_id"] == 1
+    assert active.iloc[0]["phase_id"] == 1
 
 
 def test_failed_import_leaves_prior_active_dataset_intact(tmp_path, make_cal_workbook):

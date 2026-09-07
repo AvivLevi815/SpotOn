@@ -33,6 +33,19 @@ PROVIDER_PARSERS = {
 # directly via add_manual_transaction().
 MANUAL_PROVIDER_ID = 2
 
+# Also not in PROVIDER_PARSERS: transactions the CAL auto-fetch scraper
+# inserts directly (src/pipelines/cal_fetch.py) get their own provider id,
+# distinct from real CAL statement uploads (provider_id=0 above). This is
+# deliberate, not an oversight — storage.merge()'s supersession is keyed on
+# (provider_id, statement_period), so if scraped rows shared provider_id=0
+# with real CAL statements, a real statement uploaded later for a month
+# that's already been scraped would silently supersede (hide) every
+# scraped row for that month, which would violate "an existing record is
+# never removed." A distinct provider id means the two sources can never
+# collide that way; see cal_fetch.py for how cross-source duplicates are
+# instead handled (forced unassigned, not hidden).
+CAL_SCRAPE_PROVIDER_ID = 3
+
 
 # ---------------------------------------------------------------------
 # Helpers
@@ -92,7 +105,43 @@ def derive_statement_period(file: Path) -> str:
     return f"{year}-{int(month):02d}"
 
 
-def parse_and_validate_file(file: Path, phase_config: phases.PhaseConfig) -> storage.ParsedFileResult:
+def _active_transaction_content_index(
+    transactions_df: pd.DataFrame, imports_df: pd.DataFrame
+) -> dict[tuple, set[tuple[int, str]]]:
+    """
+    Maps each (date, business_name, charged_amount) content key seen among
+    currently active transactions to the set of (provider_id,
+    statement_period) pairs it appears under. Used by
+    parse_and_validate_file() to recognize a transaction that's already in
+    the database via a *different* source (e.g. it was already fetched by
+    the CAL auto-scraper, and this file is a real statement covering the
+    same ground) — see the cross-source duplicate check below.
+    """
+
+    active_ids = imports_df.loc[
+        (imports_df["status"] == "valid") & imports_df["superseded_by"].isna(), "import_id",
+    ]
+    active = transactions_df[transactions_df["import_id"].isin(active_ids)]
+    merged = active.merge(
+        imports_df[["import_id", "provider_id", "statement_period"]], on="import_id", how="left",
+    )
+
+    index: dict[tuple, set[tuple[int, str]]] = {}
+    for row in merged.itertuples():
+        row_date = row.date
+        if isinstance(row_date, datetime):
+            row_date = row_date.date()
+        key = (row_date, row.business_name, row.charged_amount)
+        index.setdefault(key, set()).add((int(row.provider_id), row.statement_period))
+
+    return index
+
+
+def parse_and_validate_file(
+    file: Path,
+    phase_config: phases.PhaseConfig,
+    active_transaction_index: dict[tuple, set[tuple[int, str]]],
+) -> storage.ParsedFileResult:
     """Parses, validates, and phase-assigns one file; any failure is captured as a ParsedFileResult.error, not raised."""
 
     provider = detect_provider(file)
@@ -115,6 +164,26 @@ def parse_and_validate_file(file: Path, phase_config: phases.PhaseConfig) -> sto
         project_id, phase_id, phase_confidence = phases.assign_phase(
             provider_id, statement_period, row, phase_config
         )
+
+        # A row whose content (date/business/charged amount) already
+        # exists among active transactions under a *different*
+        # (provider_id, statement_period) is a cross-source duplicate —
+        # e.g. this statement covers ground the CAL auto-scraper already
+        # inserted, or vice versa. It's still recorded (nothing is ever
+        # skipped or dropped from an uploaded statement), but forced
+        # unassigned so it doesn't double-count in phase totals; whichever
+        # copy was inserted first keeps its normal phase. A row matching
+        # under this exact (provider_id, statement_period) is excluded
+        # from that check — that's this statement's own prior version,
+        # about to be superseded by this same ingest, not a duplicate.
+        row_date = row["date"]
+        if isinstance(row_date, datetime):
+            row_date = row_date.date()
+        content_key = (row_date, row["business_name"], row["charged_amount"])
+        other_sources = active_transaction_index.get(content_key, set()) - {(provider_id, statement_period)}
+        if other_sources:
+            project_id, phase_id, phase_confidence = phases.UNASSIGNED
+
         row["project_id"] = project_id
         row["phase_id"] = phase_id
         row["phase_confidence"] = phase_confidence
@@ -261,13 +330,16 @@ def ingest(
     ensure_directories(raw_dir)
 
     phase_config = phases.load_phase_config(db_dir)
-    results = [parse_and_validate_file(file, phase_config) for file in files]
+    existing_transactions_df, existing_imports_df = storage.load(db_dir)
+    active_transaction_index = _active_transaction_content_index(existing_transactions_df, existing_imports_df)
+
+    results = [
+        parse_and_validate_file(file, phase_config, active_transaction_index) for file in files
+    ]
 
     for result in results:
         status = "failed" if result.error else "valid"
         print(f"[{status}] {result.file.relative_to(raw_dir)}")
-
-    existing_transactions_df, existing_imports_df = storage.load(db_dir)
 
     transactions_df, imports_df = storage.merge(
         results, existing_transactions_df, existing_imports_df, raw_dir

@@ -51,6 +51,34 @@ def test_day_after_end_boundary_is_unassigned():
     assert result == phases.UNASSIGNED
 
 
+# -- assign_phase: overlapping phases -----------------------------------
+
+def _overlapping_phases_config() -> phases.PhaseConfig:
+    thailand = phases.Phase(
+        phase_id=1, project_id=1, name="Thailand",
+        start_date=date(2026, 1, 16), end_date=date(2026, 2, 26),
+    )
+    # Deliberately overlaps Thailand for Feb 20-26.
+    vietnam = phases.Phase(
+        phase_id=2, project_id=1, name="Vietnam",
+        start_date=date(2026, 2, 20), end_date=date(2026, 3, 10),
+    )
+    return phases.PhaseConfig(phases=[thailand, vietnam], overrides={})
+
+
+def test_date_matching_two_phases_is_unassigned_not_first_match():
+    result = phases.assign_phase(0, "2026-02", _row(2026, 2, 22), _overlapping_phases_config())
+    assert result == phases.UNASSIGNED
+
+
+def test_date_matching_only_one_of_two_overlapping_phases_is_assigned():
+    result = phases.assign_phase(0, "2026-02", _row(2026, 2, 1), _overlapping_phases_config())
+    assert result == (1, 1, 1.0)
+
+    result = phases.assign_phase(0, "2026-03", _row(2026, 3, 5), _overlapping_phases_config())
+    assert result == (1, 2, 1.0)
+
+
 # -- assign_phase: override precedence ---------------------------------
 
 def test_override_assigns_despite_out_of_range_date():
@@ -145,6 +173,26 @@ def test_apply_overrides_leaves_out_of_range_rows_unassigned():
     row1 = result.iloc[0]
     assert row1["project_id"] == 0
     assert row1["phase_id"] == 0
+
+
+def test_apply_overrides_unassigns_rows_landing_in_an_overlap():
+    # Same overlap-detection rule as assign_phase(), recomputed fresh on
+    # every load rather than trusting whatever project_id/phase_id happens
+    # to be stamped on the row already.
+    transactions_df = pd.DataFrame([
+        {"transaction_id": 1, "import_id": 1, "source_row_number": 6, "project_id": 1, "phase_id": 1, "date": datetime(2026, 2, 22)},
+    ])
+    imports_df = pd.DataFrame([
+        {"import_id": 1, "provider_id": 0, "statement_period": "2026-02"},
+    ])
+    phases_list = _overlapping_phases_config().phases
+
+    result = phases.apply_overrides(transactions_df, imports_df, overrides={}, phases_list=phases_list)
+
+    row1 = result.iloc[0]
+    assert row1["project_id"] == 0
+    assert row1["phase_id"] == 0
+    assert bool(row1["is_overridden"]) is False
 
 
 # -- projects/phases save+load round trip -------------------------------

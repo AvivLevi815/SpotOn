@@ -212,13 +212,22 @@ def load_phase_config(db_dir: Path) -> PhaseConfig:
 
 
 def _match_phase_by_date(row_date: date, phases_list: list[Phase]) -> tuple[int, int] | None:
-    """First phase (in list order) whose inclusive date range contains row_date, or None if no phase matches."""
+    """
+    The phase whose inclusive date range contains row_date, or None if zero
+    phases match — or if more than one does. Phases aren't supposed to
+    overlap, but nothing enforces that when they're created/edited, so a
+    genuine overlap is treated the same as no match at all (unassigned)
+    rather than arbitrarily picking whichever phase happens to be listed
+    first — silently picking a phase here would be a guess, not a fact.
+    """
 
-    for phase in phases_list:
-        if phase.start_date <= row_date <= phase.end_date:
-            return phase.project_id, phase.phase_id
+    matches = [
+        (phase.project_id, phase.phase_id)
+        for phase in phases_list
+        if phase.start_date <= row_date <= phase.end_date
+    ]
 
-    return None
+    return matches[0] if len(matches) == 1 else None
 
 
 def assign_phase(
@@ -239,8 +248,9 @@ def assign_phase(
     re-ingestion of a statement (supersession) and would silently go stale
     otherwise.
 
-    Phases are assumed non-overlapping for now; first match in
-    phase_config.phases order wins. Unmatched rows stay unassigned
+    Two or more phases whose date ranges both contain the row's date are
+    treated as a conflict, not resolved by list order — see
+    _match_phase_by_date(). Unmatched (or conflicting) rows stay unassigned
     (project_id=0, phase_id=0, phase_confidence=0.0). This result is
     stamped onto the transaction at ingestion time as a starting point —
     see apply_overrides() for why it isn't the final word for display.
