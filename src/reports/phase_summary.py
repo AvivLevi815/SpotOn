@@ -3,7 +3,9 @@ import pandas as pd
 from src.domain import fx, phases
 
 
-def summarize_by_phase(effective_df: pd.DataFrame, phases_list: list[phases.Phase]) -> dict:
+def summarize_by_phase(
+    effective_df: pd.DataFrame, phases_list: list[phases.Phase], extra_rates: tuple[fx.ExchangeRate, ...] = (),
+) -> dict:
     """
     Summarizes NIS totals across phase-assigned transactions (phase_id !=
     0) in effective_df, both overall and broken down per phase in
@@ -13,11 +15,14 @@ def summarize_by_phase(effective_df: pd.DataFrame, phases_list: list[phases.Phas
     src/reports/thailand.py. Takes an already override-applied DataFrame
     (see phases.apply_overrides) rather than loading from disk itself, so
     callers that already have it (like the review UI) don't pay for a
-    second load.
+    second load. extra_rates is passed straight through to fx.to_nis —
+    typically the caller's fx.load_cache(db_dir) result, so a rate
+    fetched live at ingest time (see fx.ensure_rates_cached) resolves
+    here too, not just fx.EXCHANGE_RATES's static table.
     """
 
     assigned_df = effective_df[effective_df["phase_id"] != 0].copy()
-    assigned_df["nis_value"] = assigned_df.apply(fx.to_nis, axis=1)
+    assigned_df["nis_value"] = assigned_df.apply(lambda row: fx.to_nis(row, extra_rates), axis=1)
     assigned_df["is_pending"] = assigned_df.apply(fx.is_pending, axis=1)
     resolved_mask = assigned_df["nis_value"].notna()
 

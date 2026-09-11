@@ -1,6 +1,7 @@
-from datetime import datetime
+from datetime import date, datetime
 
 from src.db import storage
+from src.domain import fx
 from src.pipelines import ingestAll
 
 
@@ -121,3 +122,51 @@ def test_failed_import_leaves_prior_active_dataset_intact(tmp_path, make_cal_wor
     _, imports_df = storage.load(db_dir)
     assert list(imports_df["status"]) == ["valid", "failed"]
     assert imports_df.iloc[1]["error_message"] is not None
+
+
+# -- automatic FX rate fetching at ingest time -----------------------------
+
+def _sgd_section(business_name: str, txn_date: datetime, amount: float = 20.0) -> dict:
+    return {
+        "rows": [
+            {
+                "date": txn_date,
+                "business_name": business_name,
+                "original_amount": amount,
+                "original_format": "[$SGD] #,##0.00",
+                "charged_amount": amount,
+                "charged_format": "[$SGD] #,##0.00",
+            },
+        ]
+    }
+
+
+def test_ingest_fetches_and_caches_a_missing_exchange_rate(tmp_path, make_cal_workbook, monkeypatch):
+    monkeypatch.setattr(fx, "EXCHANGE_RATES", [])
+    monkeypatch.setattr(fx, "_fetch_json", lambda url, timeout=5.0: {"date": "2026-09-05", "rates": {"ILS": 2.75}})
+
+    db_dir = tmp_path / "db"
+    sgd_path = make_cal_workbook([_sgd_section("SINGAPORE STORE", datetime(2026, 9, 5))], filename="cal/2026/09.xlsx")
+
+    ingestAll.ingest(files=[sgd_path], db_dir=db_dir, raw_dir=tmp_path)
+
+    assert fx.load_cache(db_dir) == [fx.ExchangeRate(currency="SGD", rate_date=date(2026, 9, 5), rate_to_ils=2.75)]
+
+
+def test_ingest_succeeds_even_when_rate_fetch_fails(tmp_path, make_cal_workbook, monkeypatch):
+    monkeypatch.setattr(fx, "EXCHANGE_RATES", [])
+
+    def _raise(url, timeout=5.0):
+        raise OSError("no network")
+
+    monkeypatch.setattr(fx, "_fetch_json", _raise)
+
+    db_dir = tmp_path / "db"
+    sgd_path = make_cal_workbook([_sgd_section("SINGAPORE STORE", datetime(2026, 9, 5))], filename="cal/2026/09.xlsx")
+
+    results = ingestAll.ingest(files=[sgd_path], db_dir=db_dir, raw_dir=tmp_path)
+
+    assert all(r.error is None for r in results)
+    active = storage.load_active_transactions(db_dir)
+    assert list(active["business_name"]) == ["SINGAPORE STORE"]
+    assert fx.load_cache(db_dir) == []

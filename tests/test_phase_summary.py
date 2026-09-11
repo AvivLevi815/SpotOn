@@ -81,6 +81,19 @@ def test_pending_transaction_counted_distinctly_from_rate_unresolved(two_phases)
     assert thailand["pending_count"] == 1
 
 
+def test_extra_rates_resolves_a_transaction_the_static_table_misses(effective_df, two_phases):
+    # transaction_id 2 (Thailand, USD) is unresolved against the static
+    # table (monkeypatched empty by no_exchange_rates); a cache-provided
+    # rate — what fx.load_cache(db_dir) would return after
+    # ensure_rates_cached fetched it at ingest time — must resolve it too.
+    extra_rates = (fx.ExchangeRate(currency="USD", rate_date=date(2026, 2, 1), rate_to_ils=3.7),)
+
+    summary = phase_summary.summarize_by_phase(effective_df, two_phases, extra_rates)
+
+    assert summary["total_nis"] == pytest.approx(100.0 + 37.0 + 50.0)
+    assert summary["unresolved_count"] == 0
+
+
 def test_phase_with_no_transactions_reports_zero(two_phases):
     empty_df = pd.DataFrame(columns=["transaction_id", "phase_id", "charged_amount", "charged_currency", "date"])
 

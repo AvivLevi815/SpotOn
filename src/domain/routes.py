@@ -255,6 +255,7 @@ def historical_spending_transactions(db_dir: Path) -> pd.DataFrame:
     _, imports_df = storage.load(db_dir)
     overrides = phases.load_overrides(db_dir)
     phases_list = phases.load_phases(db_dir)
+    extra_rates = fx.load_cache(db_dir)
 
     effective_df = phases.apply_overrides(active_df, imports_df, overrides, phases_list)
     trip_df = effective_df[effective_df["project_id"] != 0].copy()
@@ -263,7 +264,7 @@ def historical_spending_transactions(db_dir: Path) -> pd.DataFrame:
 
     phase_names = {p.phase_id: p.name for p in phases_list}
     trip_df["phase_name"] = trip_df["phase_id"].map(phase_names).fillna("Unknown trip")
-    trip_df["amount_nis"] = trip_df.apply(fx.to_nis, axis=1)
+    trip_df["amount_nis"] = trip_df.apply(lambda row: fx.to_nis(row, extra_rates), axis=1)
     trip_df = trip_df[trip_df["amount_nis"].notna()]
 
     return trip_df[["date", "phase_name", "business_name", "amount_nis"]].sort_values("date").reset_index(drop=True)
@@ -273,13 +274,17 @@ def historical_spending_transactions(db_dir: Path) -> pd.DataFrame:
 # Cost computation
 # ---------------------------------------------------------------------
 
-def linked_transactions_total_nis(transaction_ids: list[int], transactions_df: pd.DataFrame) -> tuple[float, int]:
+def linked_transactions_total_nis(
+    transaction_ids: list[int], transactions_df: pd.DataFrame, extra_rates: tuple[fx.ExchangeRate, ...] = (),
+) -> tuple[float, int]:
     """
     Sums fx.to_nis() over the linked rows found in transactions_df.
     Returns (total_nis, unresolved_count) — a row that's bank-pending or
     has no exchange rate for its date is excluded from the sum but
     counted, so the caller can flag "actual cost is still partial"
-    instead of silently under-reporting it as a lower total.
+    instead of silently under-reporting it as a lower total. extra_rates
+    is passed straight through to fx.to_nis — typically the caller's
+    fx.load_cache(db_dir) result.
     """
 
     total = 0.0
@@ -290,7 +295,7 @@ def linked_transactions_total_nis(transaction_ids: list[int], transactions_df: p
         if matches.empty:
             continue
 
-        nis = fx.to_nis(matches.iloc[0])
+        nis = fx.to_nis(matches.iloc[0], extra_rates)
         if nis is None:
             unresolved += 1
         else:
@@ -299,7 +304,10 @@ def linked_transactions_total_nis(transaction_ids: list[int], transactions_df: p
     return total, unresolved
 
 
-def component_cost(component: CostComponent, linked_transaction_ids: list[int], priceable_transactions_df: pd.DataFrame) -> dict:
+def component_cost(
+    component: CostComponent, linked_transaction_ids: list[int], priceable_transactions_df: pd.DataFrame,
+    extra_rates: tuple[fx.ExchangeRate, ...] = (),
+) -> dict:
     """
     Resolves one component's contribution to budget/comfort/luxury, plus
     "booked" — its contribution to what's actually known/paid right now.
@@ -316,7 +324,7 @@ def component_cost(component: CostComponent, linked_transaction_ids: list[int], 
     """
 
     if component.cost_source == "fixed":
-        transactions_total, unresolved = linked_transactions_total_nis(linked_transaction_ids, priceable_transactions_df)
+        transactions_total, unresolved = linked_transactions_total_nis(linked_transaction_ids, priceable_transactions_df, extra_rates)
         total = transactions_total + component.manual_price
         return {"budget": total, "comfort": total, "luxury": total, "booked": total, "unresolved_count": unresolved}
 
@@ -328,13 +336,14 @@ def component_cost(component: CostComponent, linked_transaction_ids: list[int], 
 
 def scenario_cost(
     components: list[CostComponent], links_by_component: dict[int, list[int]], priceable_transactions_df: pd.DataFrame,
+    extra_rates: tuple[fx.ExchangeRate, ...] = (),
 ) -> dict:
     """A scenario's totals are just the sum of its components' own contributions — no scenario-level cost_source anymore."""
 
     totals = {"budget": 0.0, "comfort": 0.0, "luxury": 0.0, "booked": 0.0, "unresolved_count": 0}
     for component in components:
         linked_ids = links_by_component.get(component.component_id, [])
-        cc = component_cost(component, linked_ids, priceable_transactions_df)
+        cc = component_cost(component, linked_ids, priceable_transactions_df, extra_rates)
         totals["budget"] += cc["budget"]
         totals["comfort"] += cc["comfort"]
         totals["luxury"] += cc["luxury"]
@@ -372,7 +381,10 @@ def _format_scenario_dates(scenario: Scenario) -> str:
     return f"{date_part} ({scenario.duration_days} nights)"
 
 
-def _linked_transaction_lines(linked_transaction_ids: list[int], priceable_transactions_df: pd.DataFrame) -> list[str]:
+def _linked_transaction_lines(
+    linked_transaction_ids: list[int], priceable_transactions_df: pd.DataFrame,
+    extra_rates: tuple[fx.ExchangeRate, ...] = (),
+) -> list[str]:
     """One "date: merchant — amount NIS" line per linked real transaction that resolves to a NIS amount (see fx.to_nis) — an unresolved one (bank-pending, no exchange rate) is silently skipped, same as it is from any booked total elsewhere in the app."""
 
     lines = []
@@ -381,7 +393,7 @@ def _linked_transaction_lines(linked_transaction_ids: list[int], priceable_trans
         if matches.empty:
             continue
         row = matches.iloc[0]
-        nis = fx.to_nis(row)
+        nis = fx.to_nis(row, extra_rates)
         if nis is None:
             continue
         lines.append(f"{row['date']:%Y-%m-%d}: {row['business_name']} — {nis:,.2f} NIS")
@@ -395,6 +407,7 @@ def build_estimate_prompt(
     links_by_component: dict[int, list[int]],
     priceable_transactions_df: pd.DataFrame,
     historical_df: pd.DataFrame,
+    extra_rates: tuple[fx.ExchangeRate, ...] = (),
 ) -> str:
     """
     Assembles a copy-pasteable prompt asking an LLM for a full NIS cost
@@ -471,9 +484,9 @@ def build_estimate_prompt(
         for component in scenario_components:
             if component.cost_source == "fixed":
                 linked_ids = links_by_component.get(component.component_id, [])
-                booked = component_cost(component, linked_ids, priceable_transactions_df)["booked"]
+                booked = component_cost(component, linked_ids, priceable_transactions_df, extra_rates)["booked"]
                 lines.append(f"- {component.name}: KNOWN/BOOKED — {booked:,.2f} NIS")
-                transaction_lines = _linked_transaction_lines(linked_ids, priceable_transactions_df)
+                transaction_lines = _linked_transaction_lines(linked_ids, priceable_transactions_df, extra_rates)
                 # Only broken out into its contributing parts when there's
                 # more than one of them (two+ linked transactions, or a
                 # linked transaction plus a manual/cash entry on top) —
