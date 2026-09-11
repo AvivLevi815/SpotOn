@@ -24,6 +24,7 @@ SYMBOL_TO_CURRENCY = {
     "NZD": "NZD",
     "AUD": "AUD",
     "PHP": "PHP",
+    "SGD": "SGD",
     # Won's and peso's symbols are unambiguous. Deliberately still NOT
     # adding a "$"-prefixed form for TWD/HKD, or plain "$" for AUD (all
     # ambiguous with USD, already mapped to "$") without a real sample

@@ -7,7 +7,7 @@ from src.parsers.currency import (
 )
 
 
-@pytest.mark.parametrize("code", ["KRW", "JPY", "TWD", "HKD", "CNY", "NZD", "AUD", "PHP"])
+@pytest.mark.parametrize("code", ["KRW", "JPY", "TWD", "HKD", "CNY", "NZD", "AUD", "PHP", "SGD"])
 def test_new_currencies_resolve_from_cal_style_bracket_code(code):
     assert currency_from_number_format(f"[${code}] #,##0.00") == code
 

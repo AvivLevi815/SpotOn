@@ -62,6 +62,17 @@ AMOUNT_OVERRIDE_COLUMNS = [
     "created_at",
 ]
 
+FX_RATE_CACHE_COLUMNS = [
+    "currency",
+    "rate_date",
+    "rate_to_ils",
+    # The date frankfurter.dev actually priced (e.g. a Friday for a
+    # Saturday request) — same info the hand-written weekend comments in
+    # fx.EXCHANGE_RATES carry, captured automatically here instead.
+    "source_date",
+    "fetched_at",
+]
+
 ROUTE_COLUMNS = [
     "route_id",
     "name",

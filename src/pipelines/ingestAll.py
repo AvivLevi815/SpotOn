@@ -6,7 +6,7 @@ import pandas as pd
 
 from src.db import storage, validation
 from src.db.schema import IMPORT_COLUMNS, TRANSACTION_COLUMNS
-from src.domain import phases
+from src.domain import fx, phases
 from src.parsers import cal, isracard
 
 # ---------------------------------------------------------------------
@@ -245,6 +245,7 @@ def add_manual_transaction(
     )
 
     storage.save(transactions_df, imports_df, db_dir)
+    fx.ensure_rates_cached(db_dir, [row])
 
 
 # ---------------------------------------------------------------------
@@ -274,5 +275,13 @@ def ingest(
     )
 
     storage.save(transactions_df, imports_df, db_dir)
+
+    # Best-effort: fetch any exchange rates this batch needs that neither
+    # fx.EXCHANGE_RATES nor the existing cache already cover, so a report
+    # rendered right after doesn't show these rows as unresolved just
+    # because the rate table hasn't caught up to today's date yet. Never
+    # raises — a network failure here must not fail the ingest itself.
+    new_rows = [row for result in results for row in (result.rows or [])]
+    fx.ensure_rates_cached(db_dir, new_rows)
 
     return results

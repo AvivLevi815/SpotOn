@@ -149,6 +149,21 @@ def test_override_moves_a_transaction_out_of_the_phase(seeded_db):
     assert report["included_count"] == baseline["included_count"] - 1
 
 
+def test_cached_rate_resolves_a_previously_unresolved_transaction(seeded_db):
+    # transaction_id 4 (EUR, 20.0) is unresolved against the static table.
+    # A rate sitting in db/fx_rate_cache.csv — what ensure_rates_cached
+    # would have written at ingest time — must resolve it too, not just
+    # a rate hardcoded in fx.EXCHANGE_RATES.
+    baseline = _report(seeded_db)
+    fx._upsert_cache_row(seeded_db, "EUR", datetime(2026, 2, 1).date(), 4.0, datetime(2026, 2, 1).date())
+
+    report = _report(seeded_db)
+
+    assert report["total_nis"] == pytest.approx(baseline["total_nis"] + 20.0 * 4.0)
+    assert report["included_count"] == baseline["included_count"] + 1
+    assert 4 not in report["unresolved_transaction_ids"]
+
+
 def test_override_moves_a_transaction_into_the_phase(seeded_db):
     baseline = _report(seeded_db)
 

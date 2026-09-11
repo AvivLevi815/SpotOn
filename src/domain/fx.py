@@ -1,5 +1,25 @@
+import json
+import ssl
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass
 from datetime import date, datetime
+from pathlib import Path
+
+import certifi
+import pandas as pd
+
+from src.db import storage
+from src.db.schema import FX_RATE_CACHE_COLUMNS
+
+FRANKFURTER_BASE_URL = "https://api.frankfurter.dev/v1"
+
+# Python.org's macOS builds don't wire urllib into the system trust store,
+# so a plain urlopen() fails with CERTIFICATE_VERIFY_FAILED even against a
+# perfectly valid cert (reproduced against the real frankfurter.dev API
+# while building this) — certifi's bundle sidesteps that, same fix as
+# python.org's own "Install Certificates.command".
+_SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
 
 
 @dataclass(frozen=True)
@@ -166,6 +186,25 @@ EXCHANGE_RATES: list[ExchangeRate] = [
     ExchangeRate(currency="USD", rate_date=date(2026, 8, 7), rate_to_ils=3.0029),
     ExchangeRate(currency="USD", rate_date=date(2026, 8, 14), rate_to_ils=2.9496),
     ExchangeRate(currency="USD", rate_date=date(2026, 8, 15), rate_to_ils=2.9496),  # 2026-08-14 (prior business day)
+    # Thailand 2/Australia-phase backfill (2026-08-17 through 2026-09-01):
+    # added after a file replace brought in transactions dated past this
+    # table's previous end (2026-08-15) — same gap as the earlier Japan-phase
+    # backfill above, just further out. Same ECB-via-frankfurter.dev source
+    # and prior-business-day weekend policy.
+    ExchangeRate(currency="USD", rate_date=date(2026, 8, 17), rate_to_ils=2.9513),
+    ExchangeRate(currency="USD", rate_date=date(2026, 8, 18), rate_to_ils=2.992),
+    ExchangeRate(currency="USD", rate_date=date(2026, 8, 19), rate_to_ils=2.9872),
+    ExchangeRate(currency="USD", rate_date=date(2026, 8, 21), rate_to_ils=2.9846),
+    ExchangeRate(currency="USD", rate_date=date(2026, 8, 22), rate_to_ils=2.9846),  # 2026-08-21 (prior business day)
+    ExchangeRate(currency="USD", rate_date=date(2026, 8, 23), rate_to_ils=2.9846),  # 2026-08-21 (prior business day)
+    ExchangeRate(currency="USD", rate_date=date(2026, 8, 24), rate_to_ils=2.9922),
+    ExchangeRate(currency="USD", rate_date=date(2026, 8, 25), rate_to_ils=2.9824),
+    ExchangeRate(currency="USD", rate_date=date(2026, 8, 26), rate_to_ils=2.9742),
+    ExchangeRate(currency="USD", rate_date=date(2026, 8, 27), rate_to_ils=2.9742),
+    ExchangeRate(currency="USD", rate_date=date(2026, 8, 28), rate_to_ils=2.9728),
+    ExchangeRate(currency="USD", rate_date=date(2026, 8, 29), rate_to_ils=2.9728),  # 2026-08-28 (prior business day)
+    ExchangeRate(currency="USD", rate_date=date(2026, 8, 31), rate_to_ils=2.9878),
+    ExchangeRate(currency="USD", rate_date=date(2026, 9, 1), rate_to_ils=3.0145),
     # AUD/ILS: only one AUD-charged transaction exists to date (2026-08-17).
     ExchangeRate(currency="AUD", rate_date=date(2026, 8, 17), rate_to_ils=2.1028),
 ]
@@ -179,18 +218,143 @@ def _as_date(value) -> date:
     return value
 
 
-def get_rate_to_ils(currency: str, rate_date: date) -> float | None:
+def get_rate_to_ils(currency: str, rate_date: date, extra_rates: tuple[ExchangeRate, ...] = ()) -> float | None:
     """
-    Exact (currency, date) match only. No interpolation or nearest-date
-    fallback, so a missing rate is visible rather than silently
-    approximated.
+    Exact (currency, date) match only, against EXCHANGE_RATES plus
+    whatever extra_rates the caller supplies (typically load_cache()'s
+    result — rates fetched live at ingest time, see ensure_rates_cached).
+    No interpolation or nearest-date fallback either way, so a missing
+    rate is visible rather than silently approximated.
     """
 
-    for rate in EXCHANGE_RATES:
+    for rate in (*EXCHANGE_RATES, *extra_rates):
         if rate.currency == currency and rate.rate_date == rate_date:
             return rate.rate_to_ils
 
     return None
+
+
+# ---------------------------------------------------------------------
+# Local cache of rates fetched live from frankfurter.dev — see
+# ensure_rates_cached(). Same source and (as verified against the real
+# API) the same prior-business-day weekend behavior as EXCHANGE_RATES,
+# just populated automatically instead of by hand.
+# ---------------------------------------------------------------------
+
+def load_cache(db_dir: Path) -> list[ExchangeRate]:
+    """Every rate previously fetched and cached, or [] if db/fx_rate_cache.csv doesn't exist yet."""
+
+    path = db_dir / "fx_rate_cache.csv"
+    if not path.exists():
+        return []
+
+    df = pd.read_csv(path)
+    return [
+        ExchangeRate(
+            currency=row.currency, rate_date=date.fromisoformat(row.rate_date), rate_to_ils=float(row.rate_to_ils),
+        )
+        for row in df.itertuples()
+    ]
+
+
+def _upsert_cache_row(db_dir: Path, currency: str, rate_date: date, rate_to_ils: float, source_date: date) -> None:
+    """Overwrites any existing cached rate for this (currency, rate_date) — last write wins, same shape as amount_overrides.py's override table."""
+
+    path = db_dir / "fx_rate_cache.csv"
+    df = pd.read_csv(path) if path.exists() else pd.DataFrame(columns=FX_RATE_CACHE_COLUMNS)
+
+    is_same_key = (df["currency"] == currency) & (df["rate_date"] == rate_date.isoformat())
+    df = df[~is_same_key]
+
+    new_row = {
+        "currency": currency,
+        "rate_date": rate_date.isoformat(),
+        "rate_to_ils": rate_to_ils,
+        "source_date": source_date.isoformat(),
+        "fetched_at": datetime.now().isoformat(),
+    }
+    df = pd.concat([df, pd.DataFrame([new_row], columns=FX_RATE_CACHE_COLUMNS)], ignore_index=True)
+
+    db_dir.mkdir(parents=True, exist_ok=True)
+    storage.atomic_write_csv(df, path)
+
+
+def _fetch_json(url: str, timeout: float = 5.0) -> dict:
+    """
+    Bare urllib GET — kept separate from fetch_rate_from_frankfurter so
+    tests can monkeypatch just the network boundary. Sets an explicit
+    User-Agent because frankfurter.dev returns a 403 for urllib's default
+    one ("Python-urllib/x.y") — reproduced directly against the real API
+    while building this.
+    """
+
+    request = urllib.request.Request(url, headers={"User-Agent": "SpotOn/1.0"})
+    with urllib.request.urlopen(request, timeout=timeout, context=_SSL_CONTEXT) as response:
+        return json.loads(response.read())
+
+
+def fetch_rate_from_frankfurter(currency: str, rate_date: date) -> tuple[float, date] | None:
+    """
+    Live-fetches the ECB reference rate for currency->ILS on rate_date
+    from frankfurter.dev — the same source EXCHANGE_RATES was originally
+    hand-populated from. Returns (rate_to_ils, source_date) — source_date
+    is whatever date frankfurter.dev actually priced (it transparently
+    substitutes the prior business day for a weekend/holiday request, and
+    echoes back which date that was). Returns None — never raises — on
+    any failure (network error, bad response, unresolvable date), so a
+    failed fetch degrades to the existing "unresolved" behavior rather
+    than blocking or crashing an ingest.
+    """
+
+    query = urllib.parse.urlencode({"base": currency, "symbols": "ILS"})
+    url = f"{FRANKFURTER_BASE_URL}/{rate_date.isoformat()}?{query}"
+
+    try:
+        payload = _fetch_json(url)
+        return float(payload["rates"]["ILS"]), date.fromisoformat(payload["date"])
+    except Exception:
+        return None
+
+
+def ensure_rates_cached(db_dir: Path, rows: list[dict]) -> int:
+    """
+    For every (charged_currency, date) among rows that's non-ILS,
+    non-pending (a NaN charged_amount has nothing to convert yet — see
+    is_pending), and not already resolvable via EXCHANGE_RATES or the
+    existing cache, fetches it from frankfurter.dev and persists any
+    success into the cache. A single pair's fetch failing is silently
+    skipped, not raised — this must never fail or block an ingest just
+    because a rate couldn't be fetched (e.g. no network). Returns how
+    many new rates were actually cached.
+    """
+
+    cached = load_cache(db_dir)
+    known_keys = {(r.currency, r.rate_date) for r in (*EXCHANGE_RATES, *cached)}
+
+    pairs: set[tuple[str, date]] = set()
+    for row in rows:
+        currency = row["charged_currency"]
+        amount = row["charged_amount"]
+        if currency == "ILS" or amount != amount:  # NaN check, see is_pending
+            continue
+
+        row_date = _as_date(row["date"])
+        key = (currency, row_date)
+        if key in known_keys:
+            continue
+        pairs.add(key)
+
+    newly_cached = 0
+    for currency, rate_date in pairs:
+        result = fetch_rate_from_frankfurter(currency, rate_date)
+        if result is None:
+            continue
+
+        rate_to_ils, source_date = result
+        _upsert_cache_row(db_dir, currency, rate_date, rate_to_ils, source_date)
+        newly_cached += 1
+
+    return newly_cached
 
 
 def is_pending(row) -> bool:
@@ -206,18 +370,19 @@ def is_pending(row) -> bool:
     return charged_amount != charged_amount  # NaN != NaN
 
 
-def to_nis(row) -> float | None:
+def to_nis(row, extra_rates: tuple[ExchangeRate, ...] = ()) -> float | None:
     """
     Converts a transaction's charged_amount to NIS. ILS-charged rows are
     already in NIS. Any other currency is converted using the historical
-    rate for the charged currency on the transaction's date — this is
-    what the card issuer actually charged, not a reconstruction from
-    original_currency. Returns None (unresolved) if no rate is available,
-    rather than guessing or mixing currencies. Also returns None if
-    charged_amount itself is NaN — the CAL parser uses that for
-    transactions its own statement marks as still settling, where the
-    true charged amount isn't known yet (see src/parsers/cal.py), as
-    opposed to a genuine zero charge.
+    rate for the charged currency on the transaction's date (see
+    get_rate_to_ils for extra_rates) — this is what the card issuer
+    actually charged, not a reconstruction from original_currency.
+    Returns None (unresolved) if no rate is available, rather than
+    guessing or mixing currencies. Also returns None if charged_amount
+    itself is NaN — the CAL parser uses that for transactions its own
+    statement marks as still settling, where the true charged amount
+    isn't known yet (see src/parsers/cal.py), as opposed to a genuine
+    zero charge.
     """
 
     charged_currency = row["charged_currency"]
@@ -229,7 +394,7 @@ def to_nis(row) -> float | None:
     if charged_currency == "ILS":
         return float(charged_amount)
 
-    rate = get_rate_to_ils(charged_currency, _as_date(row["date"]))
+    rate = get_rate_to_ils(charged_currency, _as_date(row["date"]), extra_rates)
     if rate is None:
         return None
 

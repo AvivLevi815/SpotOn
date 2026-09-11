@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 import streamlit as st
 
-from src.domain import routes
+from src.domain import fx, routes
 from src.pipelines import ingestAll
 
 # Overridable via SPOTON_DB_DIR so tests can point this at an isolated
@@ -309,6 +309,7 @@ def _render_estimate_prompt_section(
             historical_df = routes.historical_spending_transactions(DB_DIR)
             prompt_text = routes.build_estimate_prompt(
                 updated_route, scenarios_list, components_all, links_by_component, priceable_df, historical_df,
+                fx.load_cache(DB_DIR),
             )
             st.session_state[f"future_estimate_prompt_{route.route_id}"] = prompt_text
 
@@ -539,7 +540,7 @@ def _render_component_controls(component: routes.CostComponent, linked_ids: list
             else:
                 st.caption("To be estimated by Claude.")
         else:
-            transactions_total, _ = routes.linked_transactions_total_nis(linked_ids, priceable_df)
+            transactions_total, _ = routes.linked_transactions_total_nis(linked_ids, priceable_df, fx.load_cache(DB_DIR))
             st.caption(f"Linked: {transactions_total:,.2f} NIS + Price: {component.manual_price:,.2f} NIS = **{transactions_total + component.manual_price:,.2f} NIS**")
 
     return not_booked
@@ -609,7 +610,7 @@ def _render_scenario_view(scenario: routes.Scenario, components: list[routes.Cos
     for component in sorted(components, key=lambda c: c.component_id):
         if component.cost_source == "fixed":
             linked_ids = links_by_component.get(component.component_id, [])
-            transactions_total, _ = routes.linked_transactions_total_nis(linked_ids, priceable_df)
+            transactions_total, _ = routes.linked_transactions_total_nis(linked_ids, priceable_df, fx.load_cache(DB_DIR))
             st.write(f"- {component.name}: {transactions_total + component.manual_price:,.2f} NIS")
         elif component.researched_date:
             st.write(f"- {component.name}: {component.budget_cost:,.0f} / {component.comfort_cost:,.0f} / {component.luxury_cost:,.0f} NIS")
@@ -812,7 +813,7 @@ def _render_scenario_edit(scenario: routes.Scenario, components: list[routes.Cos
                     price_display = "unknown"
                 else:
                     linked_ids = links_by_component.get(component.component_id, [])
-                    booked = routes.component_cost(component, linked_ids, priceable_df)["booked"]
+                    booked = routes.component_cost(component, linked_ids, priceable_df, fx.load_cache(DB_DIR))["booked"]
                     price_display = f"{booked:,.2f} NIS"
                 st.write(f"Name: {component.name}")
                 st.write(f"Price: {price_display}")
@@ -1040,10 +1041,11 @@ def _render_route_detail(route: routes.Route) -> None:
     for link in links_all:
         links_by_component.setdefault(link.component_id, []).append(link.transaction_id)
 
+    extra_rates = fx.load_cache(DB_DIR)
     scenario_costs = []
     for scenario in scenarios_list:
         comps = [c for c in components_all if c.scenario_id == scenario.scenario_id]
-        scenario_costs.append(routes.scenario_cost(comps, links_by_component, priceable_df))
+        scenario_costs.append(routes.scenario_cost(comps, links_by_component, priceable_df, extra_rates))
 
     totals = routes.route_totals(scenario_costs)
 

@@ -20,11 +20,12 @@ def phase_report(db_dir: Path, phase_id: int) -> dict:
     _, imports_df = storage.load(db_dir)
     overrides = phases.load_overrides(db_dir)
     phases_list = phases.load_phases(db_dir)
+    extra_rates = fx.load_cache(db_dir)
 
     effective_df = phases.apply_overrides(active_df, imports_df, overrides, phases_list)
     phase_df = effective_df[effective_df["phase_id"] == phase_id]
 
-    nis_values = phase_df.apply(fx.to_nis, axis=1)
+    nis_values = phase_df.apply(lambda row: fx.to_nis(row, extra_rates), axis=1)
     resolved_mask = nis_values.notna()
     pending_mask = phase_df.apply(fx.is_pending, axis=1)
 

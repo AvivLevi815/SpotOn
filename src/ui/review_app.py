@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import streamlit as st
 
 from src.db import storage
-from src.domain import amount_overrides, phases
+from src.domain import amount_overrides, fx, phases
 from src.parsers import currency as currency_module
 from src.pipelines import ingestAll
 from src.reports import phase_summary
@@ -79,10 +79,11 @@ def _load_data(db_dir):
     return effective_df, phases_list
 
 
-def _render_summary(effective_df, phases_list):
+def _render_summary(effective_df, phases_list, db_dir):
     """Grand total + one row per phase."""
 
-    summary = phase_summary.summarize_by_phase(effective_df, phases_list)
+    extra_rates = fx.load_cache(db_dir)
+    summary = phase_summary.summarize_by_phase(effective_df, phases_list, extra_rates)
 
     st.metric("Total spent (assigned to a phase)", f"{summary['total_nis']:,.2f} NIS")
     if summary["unresolved_count"]:
@@ -464,7 +465,7 @@ def main():
 
     effective_df, phases_list = _load_data(DB_DIR)
 
-    _render_summary(effective_df, phases_list)
+    _render_summary(effective_df, phases_list, DB_DIR)
     st.divider()
 
     phase_filter = _render_phase_filter(phases_list)

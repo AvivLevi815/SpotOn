@@ -5,7 +5,7 @@ import pytest
 
 from src.db import storage
 from src.db.schema import IMPORT_COLUMNS, TRANSACTION_COLUMNS
-from src.domain import amount_overrides, phases, routes
+from src.domain import amount_overrides, fx, phases, routes
 
 
 def _component(component_id=1, scenario_id=1, name="Test component", cost_source="estimate", manual_price=0.0, budget=10.0, comfort=20.0, luxury=40.0):
@@ -92,6 +92,35 @@ def test_component_cost_fixed_excludes_unresolved_transactions_from_the_sum():
 
     assert cost["budget"] == 100.0
     assert cost["unresolved_count"] == 1
+
+
+def test_component_cost_resolves_via_extra_rates():
+    # Same THB row as the unresolved test above, but with a cache-provided
+    # rate supplied via extra_rates (what fx.load_cache(db_dir) would
+    # return after ensure_rates_cached fetched it at ingest time) — must
+    # resolve and contribute to the total, not just fx.EXCHANGE_RATES.
+    component = _component(cost_source="fixed")
+    transactions_df = pd.DataFrame([
+        {"transaction_id": 1, "date": datetime(2026, 2, 4), "business_name": "Tour", "charged_amount": 500.0, "charged_currency": "THB"},
+    ])
+    extra_rates = (fx.ExchangeRate(currency="THB", rate_date=date(2026, 2, 4), rate_to_ils=0.09),)
+
+    cost = routes.component_cost(component, linked_transaction_ids=[1], priceable_transactions_df=transactions_df, extra_rates=extra_rates)
+
+    assert cost["booked"] == pytest.approx(500.0 * 0.09)
+    assert cost["unresolved_count"] == 0
+
+
+def test_linked_transactions_total_nis_resolves_via_extra_rates():
+    transactions_df = pd.DataFrame([
+        {"transaction_id": 1, "date": datetime(2026, 2, 4), "business_name": "Tour", "charged_amount": 500.0, "charged_currency": "THB"},
+    ])
+    extra_rates = (fx.ExchangeRate(currency="THB", rate_date=date(2026, 2, 4), rate_to_ils=0.09),)
+
+    total, unresolved = routes.linked_transactions_total_nis([1], transactions_df, extra_rates)
+
+    assert total == pytest.approx(500.0 * 0.09)
+    assert unresolved == 0
 
 
 # ---------------------------------------------------------------------
