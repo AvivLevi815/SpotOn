@@ -11,19 +11,14 @@ import streamlit as st
 
 from src.db import storage
 from src.pipelines import ingestAll
-from src.ui import widgets
+from src.ui import replace_flow, widgets
+from src.ui.replace_flow import PROVIDER_ID_LABELS, PROVIDER_LABELS
 
 # Overridable via SPOTON_*_DIR so tests can point these at an isolated
 # tmp_path instead of the real local data/db/archive.
 DB_DIR = Path(os.environ.get("SPOTON_DB_DIR", str(ingestAll.DB_DIR)))
 RAW_DIR = Path(os.environ.get("SPOTON_RAW_DIR", str(ingestAll.RAW_DIR)))
 ARCHIVE_DIR = Path(os.environ.get("SPOTON_ARCHIVE_DIR", str(ingestAll.ARCHIVE_DIR)))
-
-PROVIDER_LABELS = {"cal": "CAL", "isracard": "Isracard"}
-PROVIDER_ID_LABELS = {
-    provider_id: PROVIDER_LABELS[name]
-    for name, (provider_id, _) in ingestAll.PROVIDER_PARSERS.items()
-}
 
 # Official CAL/Isracard logos, sourced from Wikimedia Commons.
 ASSETS_DIR = Path(__file__).resolve().parents[1] / "assets"
@@ -70,13 +65,29 @@ def _confirm_remove(import_row) -> None:
 def main():
     st.title("Upload a Statement")
 
+    if replace_flow.has_pending_review():
+        # The provider/year/month widgets below aren't rendered on this
+        # run, so re-seed their session_state directly — otherwise
+        # Streamlit drops it, and the form resets to today's date once
+        # the review finishes (see start_replace's docstring).
+        review = st.session_state["replace_review"]
+        st.session_state["upload_provider"] = review["provider"]
+        st.session_state["upload_month_year"] = review["year"]
+        st.session_state["upload_month_month"] = review["month"]
+        replace_flow.render_replace_review(DB_DIR)
+        return
+
     ingestAll.ensure_directories(RAW_DIR)
+
+    if "replace_error" in st.session_state:
+        st.error(f"Replace failed: {st.session_state.pop('replace_error')}")
 
     with st.container(border=True):
         col_logo, col_select = st.columns([1, 4], vertical_alignment="center")
         with col_select:
             provider = st.selectbox(
                 "Provider", options=list(PROVIDER_LABELS.keys()), format_func=lambda p: PROVIDER_LABELS[p],
+                key="upload_provider",
             )
         with col_logo:
             st.image(str(PROVIDER_LOGOS[provider]), width=60)
@@ -110,9 +121,33 @@ def main():
 
     st.divider()
 
-    confirm_clicked = st.button("Confirm upload", type="primary", disabled=uploaded_file is None)
-    if confirm_clicked:
-        widgets.do_upload(target_path, uploaded_file, DB_DIR, RAW_DIR, "upload_file")
+    provider_id = ingestAll.PROVIDER_PARSERS[provider][0]
+    active_for_provider = existing[existing["provider_id"] == provider_id] if not existing.empty else existing
+
+    # Only one primary action is ever offered: a plain "Confirm upload"
+    # when there's nothing active yet for this provider/month (nothing to
+    # replace), or "Replace" once there is — never both side by side.
+    # Two adjacent buttons here previously let "Confirm upload" (a blind
+    # overwrite, no carry-over) sit right next to "Replace" as an easy
+    # habitual mis-click on top of an existing statement, silently
+    # skipping the whole review step it was chosen for.
+    if active_for_provider.empty:
+        confirm_clicked = st.button("Confirm upload", type="primary", disabled=uploaded_file is None)
+        if confirm_clicked:
+            widgets.do_upload(target_path, uploaded_file, DB_DIR, RAW_DIR, "upload_file")
+    else:
+        replace_clicked = st.button(
+            "Replace", type="primary", disabled=uploaded_file is None,
+            help="Match this file's transactions against the currently active one for this provider/month "
+                 "and review what carries over, instead of a blind overwrite.",
+        )
+        if replace_clicked:
+            old_import_id = int(active_for_provider.iloc[0]["import_id"])
+            replace_flow.start_replace(
+                DB_DIR, RAW_DIR, "upload_file",
+                provider, provider_id, year, month, statement_period,
+                target_path, uploaded_file, old_import_id,
+            )
 
 
 main()
