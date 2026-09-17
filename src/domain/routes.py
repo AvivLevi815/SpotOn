@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -61,7 +61,7 @@ class Route:
     name: str
     notes: str
     num_travelers: int
-    travel_style: str  # free text describing how this trip will differ from past travel (see build_estimate_prompt)
+    travel_style: str  # free text describing how this trip will differ from past travel (see trajectories.build_trajectory_prompt)
 
 
 @dataclass(frozen=True)
@@ -242,7 +242,7 @@ def historical_spending_transactions(db_dir: Path) -> pd.DataFrame:
     Every active transaction assigned to a real trip phase (project_id !=
     0 — the (0, 0) override sentinel means "explicitly unassigned", not a
     trip; see phases.assign_phase), converted to NIS, sorted by date.
-    Feeds build_estimate_prompt() with the traveler's own real spending
+    Feeds trajectories.build_trajectory_prompt() with the traveler's own real spending
     history instead of generic travel-guide numbers. Deliberately not
     bucketed into categories (accommodation/food/...) here — an LLM
     reading raw merchant names does that far more reliably than a
@@ -361,170 +361,3 @@ def route_totals(scenario_costs: list[dict]) -> dict[str, float]:
         "luxury": sum(c["luxury"] for c in scenario_costs),
         "booked": sum(c["booked"] for c in scenario_costs),
     }
-
-
-# ---------------------------------------------------------------------
-# Estimate prompt — see docs/decisions (Future page cost-estimate prompt)
-# ---------------------------------------------------------------------
-
-def _format_scenario_dates(scenario: Scenario) -> str:
-    """e.g. "Sep 5" (no duration) or "Sep 6-13 (7 nights)" — avoids the platform-dependent %-d strftime code by using .day directly, same approach as the Future page's own _short_date."""
-
-    if not scenario.duration_days:
-        return f"{scenario.start_date:%b} {scenario.start_date.day}"
-
-    end = scenario.start_date + timedelta(days=scenario.duration_days)
-    if scenario.start_date.month == end.month:
-        date_part = f"{scenario.start_date:%b} {scenario.start_date.day}-{end.day}"
-    else:
-        date_part = f"{scenario.start_date:%b} {scenario.start_date.day} - {end:%b} {end.day}"
-    return f"{date_part} ({scenario.duration_days} nights)"
-
-
-def _linked_transaction_lines(
-    linked_transaction_ids: list[int], priceable_transactions_df: pd.DataFrame,
-    extra_rates: tuple[fx.ExchangeRate, ...] = (),
-) -> list[str]:
-    """One "date: merchant — amount NIS" line per linked real transaction that resolves to a NIS amount (see fx.to_nis) — an unresolved one (bank-pending, no exchange rate) is silently skipped, same as it is from any booked total elsewhere in the app."""
-
-    lines = []
-    for transaction_id in linked_transaction_ids:
-        matches = priceable_transactions_df.loc[priceable_transactions_df["transaction_id"] == transaction_id]
-        if matches.empty:
-            continue
-        row = matches.iloc[0]
-        nis = fx.to_nis(row, extra_rates)
-        if nis is None:
-            continue
-        lines.append(f"{row['date']:%Y-%m-%d}: {row['business_name']} — {nis:,.2f} NIS")
-    return lines
-
-
-def build_estimate_prompt(
-    route: Route,
-    scenarios: list[Scenario],
-    components: list[CostComponent],
-    links_by_component: dict[int, list[int]],
-    priceable_transactions_df: pd.DataFrame,
-    historical_df: pd.DataFrame,
-    extra_rates: tuple[fx.ExchangeRate, ...] = (),
-) -> str:
-    """
-    Assembles a copy-pasteable prompt asking an LLM for a full NIS cost
-    estimate of this route, grounded in both the traveler's own real
-    historical spending (see historical_spending_transactions) and this
-    specific route's own already-known costs — not generic travel-guide
-    numbers. Every scenario is listed in full: a "fixed" component's
-    known total is broken down into its individual linked real
-    transactions plus any manual/cash entry, so the LLM has the
-    complete, detailed picture of what's already committed, not just an
-    isolated total. Deliberately doesn't enumerate which specific
-    components still need a price — the closing instruction just says
-    "use KNOWN/BOOKED numbers as-is, infer everything else," and leaves
-    the traveler's own free-text plan (route.travel_style) to drive what
-    "everything else" actually covers (e.g. it might mention food even
-    though no scenario has a Food component at all) rather than the app
-    guessing at a fixed list of gaps. Deliberately hands the LLM the raw
-    itemized history instead of pre-bucketing it into categories — see
-    historical_spending_transactions for why.
-    """
-
-    if not scenarios:
-        return "This route has no scenarios yet — add one before generating an estimate prompt."
-
-    components_by_scenario: dict[int, list[CostComponent]] = {}
-    for component in components:
-        components_by_scenario.setdefault(component.scenario_id, []).append(component)
-
-    ordered_scenarios = sorted(scenarios, key=lambda s: s.order_index)
-
-    lines = [
-        "You are helping estimate the cost of an upcoming trip, based on this traveler's own real "
-        "historical spending and this trip's own already-known costs. All amounts are in NIS (Israeli "
-        "new shekel).",
-        "",
-        "## Historical spending (past trips, itemized)",
-        "",
-    ]
-
-    if historical_df.empty:
-        lines.append(
-            "(No historical trip spending recorded yet — estimate using general knowledge of budget "
-            "travel in these regions instead.)"
-        )
-    else:
-        lines.append("Date | Trip | Merchant | Amount (NIS)")
-        lines.append("---|---|---|---")
-        for row in historical_df.itertuples():
-            lines.append(f"{row.date:%Y-%m-%d} | {row.phase_name} | {row.business_name} | {row.amount_nis:,.2f}")
-        lines.append("")
-        lines.append(
-            "Use this raw list to infer the traveler's typical spending patterns yourself — e.g. which "
-            "merchants are accommodation (booking platforms), groceries/supermarkets, restaurants, local "
-            "transport, car rental, attractions, etc. — and what they typically cost. Don't ask the "
-            "traveler to categorize it for you."
-        )
-
-    lines += [
-        "",
-        "## This route's full itinerary and current cost breakdown",
-        "",
-        f'Route "{route.name}" ({route.num_travelers} traveler(s)) — every scenario planned so far, '
-        "including what's already booked or known, for full context on the trip as a whole.",
-        "",
-    ]
-
-    for scenario in ordered_scenarios:
-        scenario_components = components_by_scenario.get(scenario.scenario_id, [])
-        lines.append(f"### {scenario.label} — {SCENARIO_TYPES[scenario.type]}, {_format_scenario_dates(scenario)}")
-        if scenario.places:
-            lines.append(f"Notes: {scenario.places}")
-        if not scenario_components:
-            lines.append("(no cost components yet)")
-        for component in scenario_components:
-            if component.cost_source == "fixed":
-                linked_ids = links_by_component.get(component.component_id, [])
-                booked = component_cost(component, linked_ids, priceable_transactions_df, extra_rates)["booked"]
-                lines.append(f"- {component.name}: KNOWN/BOOKED — {booked:,.2f} NIS")
-                transaction_lines = _linked_transaction_lines(linked_ids, priceable_transactions_df, extra_rates)
-                # Only broken out into its contributing parts when there's
-                # more than one of them (two+ linked transactions, or a
-                # linked transaction plus a manual/cash entry on top) —
-                # with just a single part, it already equals the
-                # KNOWN/BOOKED total stated above, so listing it again
-                # would just repeat the same NIS figure a second time.
-                manual_contributes = bool(component.manual_price)
-                if len(transaction_lines) + manual_contributes > 1:
-                    for transaction_line in transaction_lines:
-                        lines.append(f"  - {transaction_line}")
-                    if manual_contributes:
-                        lines.append(f"  - manual/cash entry: {component.manual_price:,.2f} NIS")
-            else:
-                lines.append(f"- {component.name}: NOT YET PRICED — needs an estimate")
-        lines.append("")
-
-    if route.travel_style:
-        request = f'"I need a full estimate of the cost for this trip. Here is my plan: {route.travel_style}"'
-    else:
-        request = (
-            '"I need a full estimate of the cost for this trip." (No further plan details given — infer '
-            "typical travel needs from the itinerary and historical spending above.)"
-        )
-
-    lines += [
-        "## The traveler's request",
-        "",
-        request,
-        "",
-        "## What to do",
-        "",
-        "Give a full total NIS cost estimate for this whole trip, in three tiers — budget / comfort / "
-        "luxury. Everything marked KNOWN/BOOKED above is already paid for or confirmed — use those exact "
-        "numbers as-is, don't re-estimate or adjust them. For everything marked NOT YET PRICED, and for "
-        "anything the traveler's plan implies that isn't itemized above at all (e.g. food, local "
-        "transport, attractions), infer a reasonable cost yourself, grounded in the historical spending "
-        "shown above and this traveler's own demonstrated spending level — not generic tourist-guide "
-        "prices.",
-    ]
-
-    return "\n".join(lines)

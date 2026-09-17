@@ -1,4 +1,5 @@
 import dataclasses
+import json
 from datetime import date, datetime
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from streamlit.testing.v1 import AppTest
 
 from src.db import storage
 from src.db.schema import IMPORT_COLUMNS, TRANSACTION_COLUMNS
-from src.domain import routes
+from src.domain import routes, trajectories
 
 APP_PATH = Path(__file__).resolve().parents[1] / "src" / "ui" / "pages" / "🔮_future.py"
 
@@ -711,7 +712,7 @@ def test_estimate_prompt_persists_travel_style_and_marks_unpriced_components(see
     assert "Explore North Island" in prompt_text
     assert "Accommodation: NOT YET PRICED" in prompt_text
     assert "Food: NOT YET PRICED" in prompt_text
-    assert "I need a full estimate of the cost for this trip. Here is my plan: Budget backpacking, mostly home-cooked food" in prompt_text
+    assert "I need a full trajectory of the cost for this trip. Here is my plan: Budget backpacking, mostly home-cooked food" in prompt_text
 
 
 def test_estimate_prompt_regenerates_on_every_click_not_just_the_first(seeded_db):
@@ -731,6 +732,68 @@ def test_estimate_prompt_regenerates_on_every_click_not_just_the_first(seeded_db
     assert "Second, different plan" in at.code[0].value
     assert "First plan" not in at.code[0].value
     assert routes.load_routes(seeded_db)[0].travel_style == "Second, different plan"
+
+
+def _trajectory_payload(scenario_id=1, location="Explore North Island", location_cost=1000.0, cumulative_spend=1000.0):
+    point = {
+        "scenario_id": scenario_id, "date": "2026-09-10", "location": location,
+        "location_cost": location_cost, "cumulative_spend": cumulative_spend,
+        "est_daily_food_cost": 50.0, "est_daily_accommodation_cost": 100.0,
+        "est_entire_location_attraction_cost": 200.0,
+        "est_entire_location_transportation_cost": 150.0,
+        "est_entire_location_shopping_cost": 80.0,
+    }
+    return {"basic": [point], "comfort": [point], "luxury": [point]}
+
+
+def test_live_graph_shows_empty_state_before_any_trajectory_loaded(seeded_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    assert not at.exception
+    assert any("paste the JSON reply back in" in info.value for info in at.info)
+    assert trajectories.load_trajectory_points(seeded_db) == []
+
+
+def test_pasting_valid_trajectory_json_loads_points_and_updates_the_graph(seeded_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.text_area(key="trajectory_paste_1").set_value(json.dumps(_trajectory_payload()))
+    at.button(key="trajectory_load_1").click().run()
+
+    assert not at.exception
+    points = trajectories.load_trajectory_points(seeded_db)
+    assert len(points) == 3  # one per tier
+    assert {p.tier for p in points} == {"basic", "comfort", "luxury"}
+    assert all(p.scenario_id == 1 for p in points)
+    # The empty-state pointer is gone now that a trajectory is loaded.
+    assert not any("paste the JSON reply back in" in info.value for info in at.info)
+    assert at.radio(key="live_graph_view_1").options == ["Total cumulative spending", "Known vs. predicted"]
+
+
+def test_pasting_invalid_json_shows_error_and_persists_nothing(seeded_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.text_area(key="trajectory_paste_1").set_value("not valid json")
+    at.button(key="trajectory_load_1").click().run()
+
+    assert not at.exception
+    assert len(at.error) == 1
+    assert trajectories.load_trajectory_points(seeded_db) == []
+
+
+def test_known_vs_predicted_view_offers_a_tier_selector_once_loaded(seeded_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+    at.text_area(key="trajectory_paste_1").set_value(json.dumps(_trajectory_payload()))
+    at.button(key="trajectory_load_1").click().run()
+
+    at.radio(key="live_graph_view_1").set_value("Known vs. predicted").run()
+
+    assert not at.exception
+    assert at.selectbox(key="live_graph_tier_1").options == [t.capitalize() for t in trajectories.TIERS]
 
 
 def test_new_scenario_opens_expanded_in_edit_mode_immediately(seeded_db):

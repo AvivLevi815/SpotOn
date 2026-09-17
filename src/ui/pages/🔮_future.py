@@ -10,9 +10,10 @@ from pathlib import Path
 # copy — one directory deeper here, hence parents[3] instead of parents[2].
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+import plotly.graph_objects as go
 import streamlit as st
 
-from src.domain import fx, routes
+from src.domain import fx, routes, trajectories
 from src.pipelines import ingestAll
 
 # Overridable via SPOTON_DB_DIR so tests can point this at an isolated
@@ -21,6 +22,10 @@ DB_DIR = Path(os.environ.get("SPOTON_DB_DIR", str(ingestAll.DB_DIR)))
 
 DANGER_RED = "#D64545"
 MONEY_GREEN = "#2ecc71"
+
+# One color per Live Graph trajectory tier — a colorblind-safe
+# categorical triple, reused across both graph views.
+TIER_COLORS = {"basic": "#4C78A8", "comfort": "#F58518", "luxury": "#54A24B"}
 
 # Column-width ratios for the single fence-post row: +[node]+[node]+... —
 # a "+" is always this much narrower than a node, so it reads as a thin
@@ -271,10 +276,11 @@ def _render_estimate_prompt_section(
     """
     A "Travel style" note (persisted on the route, like its own Notes
     field) plus a button that assembles a copy-pasteable prompt (see
-    routes.build_estimate_prompt) grounding an LLM's cost estimate in this
-    traveler's own real historical spending rather than generic
-    travel-guide numbers. Computed and displayed in the same run as the
-    click — deliberately no st.rerun() here, unlike most other Save
+    trajectories.build_trajectory_prompt) asking an LLM for a full
+    per-location cumulative-spending trajectory (basic/comfort/luxury),
+    grounded in this traveler's own real historical spending rather than
+    generic travel-guide numbers. Computed and displayed in the same run
+    as the click — deliberately no st.rerun() here, unlike most other Save
     buttons in this file: nothing else on the page reads route.travel_style,
     so there's nothing elsewhere that needs a fresh run to pick it up, and
     going through a rerun would mean the freshly generated prompt only
@@ -284,9 +290,13 @@ def _render_estimate_prompt_section(
     something else on the page (same reasoning as the "just saved" flash
     flags elsewhere in this file) until it's regenerated or another route
     is selected.
+
+    Below the prompt, a paste-back box takes the LLM's JSON reply and
+    loads it via trajectories.parse_trajectory_json + save_trajectory_points_for_route
+    — that's what feeds the Live Graph section rendered right after this one.
     """
 
-    with st.expander("Estimate future costs"):
+    with st.expander("Live Graph — trajectory prompt"):
         with st.form(f"estimate_prompt_form_{route.route_id}"):
             travel_style = st.text_area(
                 "Travel style — how will this trip differ from past ones?",
@@ -297,7 +307,7 @@ def _render_estimate_prompt_section(
                 ),
             )
             generate = st.form_submit_button(
-                "Save & generate estimate prompt", key=f"estimate_prompt_generate_{route.route_id}", type="primary",
+                "Save & generate trajectory prompt", key=f"estimate_prompt_generate_{route.route_id}", type="primary",
             )
 
         if generate:
@@ -307,7 +317,7 @@ def _render_estimate_prompt_section(
             routes.save_routes(new_list, DB_DIR)
 
             historical_df = routes.historical_spending_transactions(DB_DIR)
-            prompt_text = routes.build_estimate_prompt(
+            prompt_text = trajectories.build_trajectory_prompt(
                 updated_route, scenarios_list, components_all, links_by_component, priceable_df, historical_df,
                 fx.load_cache(DB_DIR),
             )
@@ -316,6 +326,104 @@ def _render_estimate_prompt_section(
         prompt_text = st.session_state.get(f"future_estimate_prompt_{route.route_id}")
         if prompt_text:
             st.code(prompt_text, language=None)
+
+        st.divider()
+        pasted_json = st.text_area(
+            "Paste the LLM's JSON reply here",
+            key=f"trajectory_paste_{route.route_id}", height=150,
+            placeholder='{"basic": [...], "comfort": [...], "luxury": [...]}',
+        )
+        if st.button("Load trajectory", key=f"trajectory_load_{route.route_id}"):
+            try:
+                valid_scenario_ids = {s.scenario_id for s in scenarios_list}
+                points = trajectories.parse_trajectory_json(pasted_json, route.route_id, valid_scenario_ids)
+                trajectories.save_trajectory_points_for_route(route.route_id, points, DB_DIR)
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                st.rerun()
+
+
+def _render_live_graph_section(
+    route: routes.Route, ordered_scenarios: list[routes.Scenario], components_all: list[routes.CostComponent],
+    links_by_component: dict[int, list[int]], priceable_df, extra_rates,
+) -> None:
+    """
+    The Live Graph: how this route's projected cumulative spending
+    evolves over time, per tier (see trajectories.build_trajectory_prompt
+    for how the LLM produces this data, loaded via the section above).
+    Two views: the tiers' raw cumulative_spend as three lines, or one
+    tier at a time broken into known (booked, computed independently by
+    the app — see trajectories.known_cost_for_point) vs. predicted.
+    """
+
+    st.subheader("Live Graph")
+
+    all_points = [p for p in trajectories.load_trajectory_points(DB_DIR) if p.route_id == route.route_id]
+    if not all_points:
+        st.info(
+            "Generate a trajectory prompt above, run it through an LLM, and paste the JSON reply back in "
+            "to see the Live Graph."
+        )
+        return
+
+    view = st.radio(
+        "View", ["Total cumulative spending", "Known vs. predicted"],
+        key=f"live_graph_view_{route.route_id}", horizontal=True,
+    )
+
+    if view == "Total cumulative spending":
+        fig = go.Figure()
+        for tier in trajectories.TIERS:
+            tier_points = sorted((p for p in all_points if p.tier == tier), key=lambda p: (p.date, p.seq))
+            if not tier_points:
+                continue
+            fig.add_trace(go.Scatter(
+                x=[p.date for p in tier_points], y=[p.cumulative_spend for p in tier_points],
+                mode="lines+markers", name=tier.capitalize(), line=dict(color=TIER_COLORS[tier]),
+                text=[trajectories.format_hover_text(p) for p in tier_points],
+                hovertemplate="%{text}<extra>" + tier.capitalize() + "</extra>",
+            ))
+        fig.update_layout(xaxis_title="Date", yaxis_title="Cumulative spend (NIS)", legend_title="Trajectory")
+        st.plotly_chart(fig, use_container_width=True)
+        return
+
+    tier = st.selectbox(
+        "Tier", trajectories.TIERS, index=trajectories.TIERS.index("comfort"),
+        format_func=str.capitalize, key=f"live_graph_tier_{route.route_id}",
+    )
+    tier_points = sorted((p for p in all_points if p.tier == tier), key=lambda p: (p.date, p.seq))
+    if not tier_points:
+        st.info(f"No {tier} trajectory points loaded yet.")
+        return
+
+    cumulative_known, cumulative_predicted = [], []
+    hover_known, hover_predicted = [], []
+    running_known = running_predicted = 0.0
+    for point in tier_points:
+        known = trajectories.known_cost_for_point(
+            point, ordered_scenarios, components_all, links_by_component, priceable_df, extra_rates,
+        )
+        predicted = max(point.location_cost - known, 0.0)
+        running_known += known
+        running_predicted += predicted
+        cumulative_known.append(running_known)
+        cumulative_predicted.append(running_predicted)
+        hover_known.append(trajectories.format_hover_text(point, {"known": known}))
+        hover_predicted.append(trajectories.format_hover_text(point, {"predicted": predicted}))
+
+    dates = [p.date for p in tier_points]
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=dates, y=cumulative_known, mode="lines+markers", name="Known (booked)", stackgroup="one",
+        line=dict(color=MONEY_GREEN), text=hover_known, hovertemplate="%{text}<extra>Known</extra>",
+    ))
+    fig.add_trace(go.Scatter(
+        x=dates, y=cumulative_predicted, mode="lines+markers", name="Predicted (estimated)", stackgroup="one",
+        line=dict(color=TIER_COLORS[tier]), text=hover_predicted, hovertemplate="%{text}<extra>Predicted</extra>",
+    ))
+    fig.update_layout(xaxis_title="Date", yaxis_title="Cumulative spend (NIS)", legend_title=f"{tier.capitalize()} tier")
+    st.plotly_chart(fig, use_container_width=True)
 
 
 def _scenario_label_key(scenario_id: int) -> str:
@@ -1066,6 +1174,7 @@ def _render_route_detail(route: routes.Route) -> None:
 
     _render_edit_route_form(route)
     _render_estimate_prompt_section(route, scenarios_list, components_all, links_by_component, priceable_df)
+    _render_live_graph_section(route, scenarios_list, components_all, links_by_component, priceable_df, extra_rates)
     st.divider()
 
     _render_route_scenarios(route, scenarios_list, scenario_costs, components_all, links_by_component, priceable_df, links_all)

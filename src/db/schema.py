@@ -118,3 +118,25 @@ COMPONENT_TRANSACTION_LINK_COLUMNS = [
     "component_id",
     "transaction_id",
 ]
+
+# One point per (route, tier, location) on the Live Graph — see
+# src/domain/trajectories.py. seq preserves the LLM's array order (for
+# ties on date); scenario_id is nullable and links back to routes.Scenario
+# so the known/predicted split can be computed from the app's own booked
+# data rather than trusted from the LLM.
+TRAJECTORY_POINT_COLUMNS = [
+    "point_id",
+    "route_id",
+    "tier",
+    "seq",
+    "scenario_id",
+    "date",
+    "location",
+    "location_cost",
+    "cumulative_spend",
+    "est_daily_food_cost",
+    "est_daily_accommodation_cost",
+    "est_entire_location_attraction_cost",
+    "est_entire_location_transportation_cost",
+    "est_entire_location_shopping_cost",
+]
