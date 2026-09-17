@@ -325,7 +325,18 @@ def _render_estimate_prompt_section(
 
         prompt_text = st.session_state.get(f"future_estimate_prompt_{route.route_id}")
         if prompt_text:
-            st.code(prompt_text, language=None)
+            collapsed_key = f"future_estimate_prompt_collapsed_{route.route_id}"
+            collapsed = st.session_state.get(collapsed_key, False)
+            arrow_col, content_col = st.columns([1, 20])
+            with arrow_col:
+                st.button(
+                    "▶" if collapsed else "▼", key=f"future_estimate_prompt_toggle_{route.route_id}",
+                    help="Expand" if collapsed else "Collapse",
+                    on_click=lambda k=collapsed_key: st.session_state.update({k: not st.session_state.get(k, False)}),
+                )
+            with content_col:
+                if not collapsed:
+                    st.code(prompt_text, language=None)
 
         st.divider()
         pasted_json = st.text_area(
@@ -397,9 +408,16 @@ def _render_live_graph_section(
         st.info(f"No {tier} trajectory points loaded yet.")
         return
 
+    # tier_points[0].cumulative_spend is inclusive of its own location_cost
+    # (see build_trajectory_prompt's schema comment), so the gap between
+    # them is spend already committed *before* this trajectory starts —
+    # the same pre-existing baseline that makes the "Total cumulative
+    # spending" view floor near it instead of 0. It's already paid for,
+    # so it counts entirely as known, not predicted.
+    running_known = tier_points[0].cumulative_spend - tier_points[0].location_cost
+    running_predicted = 0.0
     cumulative_known, cumulative_predicted = [], []
     hover_known, hover_predicted = [], []
-    running_known = running_predicted = 0.0
     for point in tier_points:
         known = trajectories.known_cost_for_point(
             point, ordered_scenarios, components_all, links_by_component, priceable_df, extra_rates,
@@ -410,7 +428,7 @@ def _render_live_graph_section(
         cumulative_known.append(running_known)
         cumulative_predicted.append(running_predicted)
         hover_known.append(trajectories.format_hover_text(point, {"known": known}))
-        hover_predicted.append(trajectories.format_hover_text(point, {"predicted": predicted}))
+        hover_predicted.append(trajectories.format_hover_text(point, {"known": known, "predicted": predicted}))
 
     dates = [p.date for p in tier_points]
     fig = go.Figure()
@@ -422,7 +440,19 @@ def _render_live_graph_section(
         x=dates, y=cumulative_predicted, mode="lines+markers", name="Predicted (estimated)", stackgroup="one",
         line=dict(color=TIER_COLORS[tier]), text=hover_predicted, hovertemplate="%{text}<extra>Predicted</extra>",
     ))
-    fig.update_layout(xaxis_title="Date", yaxis_title="Cumulative spend (NIS)", legend_title=f"{tier.capitalize()} tier")
+    # A stacked/filled trace (stackgroup) always fills down to the axis
+    # baseline, so its geometry — not just autorange — pins the y-axis to
+    # 0; rangemode has no effect here. Pin an explicit range around the
+    # stack's own total (known+predicted) instead, with the same ~5%
+    # padding Plotly's autorange applies, so this view floors near the
+    # same point as the unstacked "Total cumulative spending" view.
+    totals = [k + p for k, p in zip(cumulative_known, cumulative_predicted)]
+    y_min, y_max = min(totals), max(totals)
+    pad = (y_max - y_min) * 0.05
+    fig.update_layout(
+        xaxis_title="Date", yaxis_title="Cumulative spend (NIS)", legend_title=f"{tier.capitalize()} tier",
+        yaxis=dict(range=[y_min - pad, y_max + pad]),
+    )
     st.plotly_chart(fig, use_container_width=True)
 
 
