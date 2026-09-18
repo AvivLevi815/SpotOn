@@ -7,7 +7,7 @@ from streamlit.testing.v1 import AppTest
 
 from src.db import storage
 from src.db.schema import IMPORT_COLUMNS, TRANSACTION_COLUMNS
-from src.domain import amount_overrides, phases
+from src.domain import amount_overrides, phases, sub_phases
 
 APP_PATH = Path(__file__).resolve().parents[1] / "src" / "ui" / "review_app.py"
 
@@ -533,3 +533,78 @@ def test_adding_a_phase_reflects_immediately_without_a_page_reload(tmp_path, mon
     # The transaction shows as Vietnam-assigned immediately, in the same
     # rerun that added the phase — no extra interaction or reload needed.
     assert at.metric[0].value == "100.00 NIS"
+
+
+# -- sub-phase column ------------------------------------------------------
+
+def test_sub_phase_selectbox_hidden_for_unassigned_and_shown_once_phase_assigned(seeded_db, monkeypatch):
+    monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
+    sub_phases.save_sub_phases([
+        sub_phases.SubPhase(sub_phase_id=1, phase_id=1, name="Bangkok", start_date=None, end_date=None),
+    ], seeded_db)
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    # Default view (May 2026, STORE B) is unassigned — no sub-phase
+    # selectbox is rendered at all, just a static "—".
+    assert not at.exception
+    assert [sb.key for sb in at.selectbox if sb.key.startswith("subphase_")] == []
+
+    # February 2026 (STORE A) is assigned to Thailand — its sub-phase
+    # selectbox, scoped to Thailand's own sub-phases, now appears.
+    at.button(key="monthpick_2026_2").click().run()
+
+    assert not at.exception
+    assert [sb.key for sb in at.selectbox if sb.key.startswith("subphase_")] == ["subphase_1"]
+
+
+def test_selecting_a_sub_phase_writes_an_override_reflected_after_rerun(seeded_db, monkeypatch):
+    monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
+    sub_phases.save_sub_phases([
+        sub_phases.SubPhase(sub_phase_id=1, phase_id=1, name="Bangkok", start_date=None, end_date=None),
+    ], seeded_db)
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+    at.button(key="monthpick_2026_2").click().run()
+
+    at.selectbox(key="subphase_1").set_value(1)
+    at.run()
+
+    assert not at.exception
+    assert sub_phases.load_sub_phase_overrides(seeded_db) == {(0, "2026-02", 1): 1}
+    assert at.selectbox(key="subphase_1").value == 1
+
+
+def test_changing_phase_away_leaves_sub_phase_override_row_but_displays_unassigned(seeded_db, monkeypatch):
+    # Referential integrity, non-destructively: moving a transaction out
+    # of the sub-phase's parent phase must not delete the sub-phase
+    # override row (it's still there, untouched) but must stop it from
+    # applying — apply_sub_phase_overrides() falls back to "no sub-phase"
+    # on the phase_id mismatch.
+    monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
+    sub_phases.save_sub_phases([
+        sub_phases.SubPhase(sub_phase_id=1, phase_id=1, name="Bangkok", start_date=None, end_date=None),
+    ], seeded_db)
+    sub_phases.upsert_sub_phase_override(
+        seeded_db, provider_id=0, statement_period="2026-02", source_row_number=1, sub_phase_id=1,
+    )
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+    at.button(key="monthpick_2026_2").click().run()
+    assert at.selectbox(key="subphase_1").value == 1
+
+    # Move STORE A off Thailand entirely.
+    at.selectbox(key="phase_1").set_value(0)
+    at.run()
+
+    assert not at.exception
+    assert phases.load_overrides(seeded_db) == {(0, "2026-02", 1): (0, 0)}
+    # The sub-phase override row is left exactly as it was — non-destructive —
+    # even though it no longer applies to this now-unassigned transaction.
+    assert sub_phases.load_sub_phase_overrides(seeded_db) == {(0, "2026-02", 1): 1}
+    # No sub-phase selectbox is rendered anymore — the row shows the
+    # static "—" now that it has no phase at all.
+    assert [sb.key for sb in at.selectbox if sb.key.startswith("subphase_")] == []
