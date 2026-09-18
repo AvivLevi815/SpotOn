@@ -62,6 +62,23 @@ AMOUNT_OVERRIDE_COLUMNS = [
     "created_at",
 ]
 
+SUB_PHASE_COLUMNS = [
+    "sub_phase_id",
+    "phase_id",
+    "name",
+    "start_date",
+    "end_date",
+]
+
+SUB_PHASE_OVERRIDE_COLUMNS = [
+    "provider_id",
+    "statement_period",
+    "source_row_number",
+    "sub_phase_id",
+    "created_at",
+    "note",
+]
+
 FX_RATE_CACHE_COLUMNS = [
     "currency",
     "rate_date",

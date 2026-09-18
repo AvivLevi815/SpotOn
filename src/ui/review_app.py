@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import streamlit as st
 
 from src.db import storage
-from src.domain import amount_overrides, fx, phases
+from src.domain import amount_overrides, fx, phases, sub_phases
 from src.parsers import currency as currency_module
 from src.pipelines import ingestAll
 from src.reports import phase_summary
@@ -74,9 +74,13 @@ def _load_data(db_dir):
     amount_override_map = amount_overrides.load_amount_overrides(db_dir)
     effective_df = amount_overrides.apply_amount_overrides(effective_df, amount_override_map)
 
+    sub_phases_list = sub_phases.load_sub_phases(db_dir)
+    sub_phase_override_map = sub_phases.load_sub_phase_overrides(db_dir)
+    effective_df = sub_phases.apply_sub_phase_overrides(effective_df, sub_phase_override_map, sub_phases_list)
+
     effective_df = effective_df.sort_values("date").reset_index(drop=True)
 
-    return effective_df, phases_list
+    return effective_df, phases_list, sub_phases_list
 
 
 def _render_summary(effective_df, phases_list, db_dir):
@@ -318,23 +322,24 @@ def _render_edit_amount_dialog(row):
         st.rerun()
 
 
-def _render_transaction_rows(effective_df, phases_list):
+def _render_transaction_rows(effective_df, phases_list, sub_phases_list):
     """One row per transaction with a phase selectbox; changing it writes an override immediately and reruns the page."""
 
     phase_options = {0: "No phase"}
     phase_options.update({p.phase_id: p.name for p in phases_list})
     option_ids = list(phase_options.keys())
 
-    header = st.columns([1.3, 3, 1.8, 0.5, 0.5, 2.4])
+    header = st.columns([1.3, 3, 1.8, 0.5, 0.5, 2.4, 2.0])
     header[0].markdown("**Date**")
     header[1].markdown("**Business**")
     header[2].markdown("**Charged**")
     header[3].markdown("")
     header[4].markdown("")
     header[5].markdown("**Phase**")
+    header[6].markdown("**Sub-phase**")
 
     for _, row in effective_df.iterrows():
-        cols = st.columns([1.3, 3, 1.8, 0.5, 0.5, 2.4])
+        cols = st.columns([1.3, 3, 1.8, 0.5, 0.5, 2.4, 2.0])
         cols[0].write(row["date"].date().isoformat())
         cols[1].write(row["business_name"])
 
@@ -377,7 +382,53 @@ def _render_transaction_rows(effective_df, phases_list):
                 project_id=target_project_id,
                 phase_id=selected_phase_id,
             )
+            # Deliberately no clear_sub_phase_row_widget_state() call here:
+            # a phase change only ever moves a row's effective sub_phase_id
+            # toward 0 (see sub_phases.apply_sub_phase_overrides's
+            # phase-mismatch fallback), and 0 is already this selectbox's
+            # own fallback when its cached value stops being a valid
+            # option, so it's self-healing without an explicit clear.
             st.rerun()
+
+        current_sub_phase_id = int(row["sub_phase_id"])
+        if current_phase_id == 0:
+            cols[6].write("—")
+        else:
+            sub_phase_options = {0: "—"}
+            sub_phase_options.update({
+                sp.sub_phase_id: sp.name for sp in sub_phases_list if sp.phase_id == current_phase_id
+            })
+            sub_phase_option_ids = list(sub_phase_options.keys())
+            sub_default_index = (
+                sub_phase_option_ids.index(current_sub_phase_id)
+                if current_sub_phase_id in sub_phase_option_ids else 0
+            )
+            selected_sub_phase_id = cols[6].selectbox(
+                "sub-phase",
+                options=sub_phase_option_ids,
+                index=sub_default_index,
+                format_func=lambda spid: sub_phase_options[spid],
+                key=f"subphase_{row['transaction_id']}",
+                label_visibility="collapsed",
+            )
+
+            if selected_sub_phase_id != current_sub_phase_id:
+                if selected_sub_phase_id == 0:
+                    sub_phases.delete_sub_phase_override(
+                        DB_DIR,
+                        provider_id=int(row["provider_id"]),
+                        statement_period=row["statement_period"],
+                        source_row_number=int(row["source_row_number"]),
+                    )
+                else:
+                    sub_phases.upsert_sub_phase_override(
+                        DB_DIR,
+                        provider_id=int(row["provider_id"]),
+                        statement_period=row["statement_period"],
+                        source_row_number=int(row["source_row_number"]),
+                        sub_phase_id=selected_sub_phase_id,
+                    )
+                st.rerun()
 
 
 @st.dialog("Phase added")
@@ -463,7 +514,7 @@ def main():
     if "phase_added_details" in st.session_state:
         _render_phase_added_dialog(st.session_state.pop("phase_added_details"))
 
-    effective_df, phases_list = _load_data(DB_DIR)
+    effective_df, phases_list, sub_phases_list = _load_data(DB_DIR)
 
     _render_summary(effective_df, phases_list, DB_DIR)
     st.divider()
@@ -478,7 +529,7 @@ def main():
         if phase_filter is not None:
             month_df = month_df[month_df["phase_id"] == phase_filter]
         st.caption(f"{len(month_df)} transaction(s) in {_period_label(selected_period)}")
-        _render_transaction_rows(month_df, phases_list)
+        _render_transaction_rows(month_df, phases_list, sub_phases_list)
 
     st.divider()
     _render_add_phase_form(phases_list)

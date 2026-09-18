@@ -72,6 +72,34 @@ def clear_phase_row_widget_state() -> None:
             del st.session_state[key]
 
 
+def clear_sub_phase_row_widget_state() -> None:
+    """
+    Deletes every transaction row's sub-phase selectbox state (key
+    f"subphase_{transaction_id}" in review_app.py's transaction table and
+    in the Manage Sub-Phases page's own allocation table).
+
+    This is load-bearing, not just hygiene, for one specific path:
+    creating a new sub-phase with both dates set can auto-assign it to
+    many transactions in one bulk write (sub_phases.auto_assign_transactions_in_range)
+    that the user never touched any of those rows' own selectboxes to
+    trigger. Since 0 ("no sub-phase") stays a valid option before and
+    after, a stale cached 0 in session_state doesn't get replaced by
+    Streamlit's own out-of-range fallback the way it would for phases —
+    it would keep displaying 0 even though the row's real, freshly
+    resolved sub_phase_id is no longer 0. If the user then touched that
+    row's selectbox for an unrelated reason, the mismatch would be
+    misread as "user just cleared this row" and silently erase the very
+    allocation auto-assignment just made — the same class of bug fixed
+    for phases in docs/decisions/2026-08-19, on a different write path.
+    Must be called after any sub-phase creation (whether or not it
+    happened to auto-assign anything) and after sub-phase deletion.
+    """
+
+    for key in list(st.session_state.keys()):
+        if key.startswith("subphase_") and key.rsplit("_", 1)[-1].isdigit():
+            del st.session_state[key]
+
+
 def do_upload(target_path: Path, uploaded_file, db_dir: Path, raw_dir: Path, uploader_key_base: str) -> None:
     """
     Writes uploaded_file's bytes to target_path and ingests just that one
