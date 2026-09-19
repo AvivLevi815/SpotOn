@@ -27,6 +27,11 @@ MONEY_GREEN = "#2ecc71"
 # categorical triple, reused across both graph views.
 TIER_COLORS = {"basic": "#4C78A8", "comfort": "#F58518", "luxury": "#54A24B"}
 
+# The Actual line: deliberately outside the tier palette (white, dashed)
+# so it reads as ground truth rather than a fourth guess alongside the
+# three projected tiers.
+ACTUAL_COLOR = "#FFFFFF"
+
 # Column-width ratios for the single fence-post row: +[node]+[node]+... —
 # a "+" is always this much narrower than a node, so it reads as a thin
 # extension rather than an equally-weighted tile of its own.
@@ -383,6 +388,8 @@ def _render_live_graph_section(
         key=f"live_graph_view_{route.route_id}", horizontal=True,
     )
 
+    scenario_by_id = {s.scenario_id: s for s in ordered_scenarios}
+
     if view == "Total cumulative spending":
         fig = go.Figure()
         for tier in trajectories.TIERS:
@@ -390,11 +397,26 @@ def _render_live_graph_section(
             if not tier_points:
                 continue
             fig.add_trace(go.Scatter(
-                x=[p.date for p in tier_points], y=[p.cumulative_spend for p in tier_points],
+                x=[trajectories.trajectory_point_display_date(p, scenario_by_id) for p in tier_points],
+                y=[p.cumulative_spend for p in tier_points],
                 mode="lines+markers", name=tier.capitalize(), line=dict(color=TIER_COLORS[tier]),
                 text=[trajectories.format_hover_text(p) for p in tier_points],
                 hovertemplate="%{text}<extra>" + tier.capitalize() + "</extra>",
             ))
+
+        actual_points = trajectories.compute_actual_spending(ordered_scenarios, DB_DIR, extra_rates)
+        if actual_points:
+            hover = [
+                f"<b>{p.label}</b><br>Actual cumulative spend: {p.cumulative_spend:,.0f} NIS<br>"
+                f"This point: {p.point_spend:,.0f} NIS"
+                for p in actual_points
+            ]
+            fig.add_trace(go.Scatter(
+                x=[p.date for p in actual_points], y=[p.cumulative_spend for p in actual_points],
+                mode="lines+markers", name="Actual", line=dict(color=ACTUAL_COLOR, dash="dash"),
+                text=hover, hovertemplate="%{text}<extra>Actual</extra>",
+            ))
+
         fig.update_layout(xaxis_title="Date", yaxis_title="Cumulative spend (NIS)", legend_title="Trajectory")
         st.plotly_chart(fig, use_container_width=True)
         return
@@ -430,7 +452,7 @@ def _render_live_graph_section(
         hover_known.append(trajectories.format_hover_text(point, {"known": known}))
         hover_predicted.append(trajectories.format_hover_text(point, {"known": known, "predicted": predicted}))
 
-    dates = [p.date for p in tier_points]
+    dates = [trajectories.trajectory_point_display_date(p, scenario_by_id) for p in tier_points]
     fig = go.Figure()
     fig.add_trace(go.Scatter(
         x=dates, y=cumulative_known, mode="lines+markers", name="Known (booked)", stackgroup="one",
