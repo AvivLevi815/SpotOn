@@ -73,6 +73,26 @@ def test_page_renders_phase_and_existing_sub_phase(seeded_db):
     assert "Chiang Mai" in markdown_values
 
 
+def test_sub_phase_list_and_selector_are_sorted_newest_first(seeded_db):
+    sub_phases.save_sub_phases([
+        sub_phases.SubPhase(sub_phase_id=2, phase_id=1, name="Chiang Mai", start_date=None, end_date=None),
+        sub_phases.SubPhase(sub_phase_id=3, phase_id=1, name="Older", start_date=date(2026, 1, 10), end_date=None),
+        sub_phases.SubPhase(sub_phase_id=4, phase_id=1, name="Newer", start_date=date(2026, 1, 20), end_date=None),
+    ], seeded_db)
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    assert not at.exception
+    # Newest start date first, oldest just above the undated one, which
+    # sorts last since there's no date to rank it by.
+    names_in_order = [m.value for m in at.markdown if m.value in ("Chiang Mai", "Older", "Newer")]
+    assert names_in_order == ["Newer", "Older", "Chiang Mai"]
+
+    edit_options = at.selectbox(key="edit_subphase_selector").options
+    assert edit_options == ["Newer", "Older", "Chiang Mai"]
+
+
 def test_add_form_with_only_start_date_creates_sub_phase_without_auto_assigning(seeded_db):
     at = AppTest.from_file(str(APP_PATH))
     at.run()

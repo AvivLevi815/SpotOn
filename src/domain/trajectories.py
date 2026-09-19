@@ -8,7 +8,7 @@ import pandas as pd
 
 from src.db import storage
 from src.db.schema import TRAJECTORY_POINT_COLUMNS
-from src.domain import fx, routes
+from src.domain import amount_overrides, fx, phases, routes, sub_phases
 
 TIERS = ["basic", "comfort", "luxury"]
 
@@ -95,6 +95,29 @@ def format_hover_text(point: TrajectoryPoint, extra: dict[str, float] | None = N
     for key, value in (extra or {}).items():
         lines.append(f"{FRIENDLY_FIELD_NAMES[key]}: {value:,.0f} NIS")
     return "<br>".join(lines)
+
+
+def trajectory_point_display_date(point: TrajectoryPoint, scenario_by_id: dict[int, routes.Scenario]) -> date:
+    """
+    Where a trajectory point sits on the Live Graph's x-axis: its matched
+    scenario's own end date (start_date + duration_days) when one can be
+    derived, so a point reads as "this leg is done" the same way
+    compute_actual_spending positions an Actual point at its Sub-Phase's
+    end date — rather than "this leg started," which is what the LLM's
+    own point.date already means (see build_trajectory_prompt's schema:
+    "date: the destination scenario's start date"). Falls back to
+    point.date when the point has no matched scenario (unmatched by the
+    LLM, or since deleted) or that scenario has no duration to derive an
+    end date from (e.g. a simple-price "Other" scenario). Purely a
+    display concern — never touches location_cost, cumulative_spend, or
+    any other forecast value, so this can't be mistaken for "modifying
+    the forecast."
+    """
+
+    scenario = scenario_by_id.get(point.scenario_id) if point.scenario_id is not None else None
+    if scenario is not None and scenario.duration_days:
+        return scenario.start_date + timedelta(days=scenario.duration_days)
+    return point.date
 
 
 # ---------------------------------------------------------------------
@@ -267,6 +290,306 @@ def known_cost_for_point(
         total += _booked(ordered_scenarios[i].scenario_id)
         i -= 1
     return total
+
+
+# ---------------------------------------------------------------------
+# Actual spending — a fourth, ground-truth line alongside the LLM-derived
+# basic/comfort/luxury trajectories (see build_trajectory_prompt): "how
+# much of the trip have I actually spent so far," never an estimate.
+# Deliberately independent of the routes/scenarios' own component ->
+# transaction linking (routes.TransactionLink, used for the known/
+# predicted split above) — that requires a traveler to manually link
+# each transaction to a component. This instead reuses the app's
+# whole-trip transaction allocation system (Project/Phase/Sub-Phase —
+# src/domain/phases.py, src/domain/sub_phases.py), the same
+# automatic/override-driven categorization the Review App and phase
+# reports already rely on, so every actual transaction counts without
+# needing to be linked to this route by hand.
+# ---------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ActualSpendPoint:
+    date: date  # the latest actual transaction date contributing to this point
+    label: str  # the sub-phase name this point summarizes, or "Unallocated" for a bare-date point
+    point_spend: float  # actual NIS spent at just this point
+    cumulative_spend: float
+
+
+def _relevant_phase_ids(scenarios_list: list[routes.Scenario], phases_list: list[phases.Phase]) -> set[int]:
+    """
+    A phase counts as part of "this trip" for actual-spending purposes if
+    its own date range overlaps the route's own scenario span — the only
+    link between the routes/scenarios system and the Project/Phase/
+    Sub-Phase system, since nothing ties a Route to a Phase directly.
+    Scoping by date overlap (rather than "every phase in the project")
+    keeps a route's Actual line to just the phases it's actually about
+    (e.g. "Australia" + "New Zealand" for an Australia/NZ route),
+    excluding unrelated earlier or later legs of the same trip.
+    """
+
+    if not scenarios_list:
+        return set()
+
+    route_start = min(s.start_date for s in scenarios_list)
+    route_end = max(s.start_date + timedelta(days=s.duration_days or 0) for s in scenarios_list)
+
+    return {
+        p.phase_id for p in phases_list
+        if p.start_date <= route_end and p.end_date >= route_start
+    }
+
+
+def _not_in_the_future(
+    df: pd.DataFrame, phases_list: list[phases.Phase], sub_phases_list: list[sub_phases.SubPhase], as_of: date,
+) -> pd.Series:
+    """
+    True for rows whose resolved Phase (and Sub-Phase, if allocated to
+    one) has already started on or before `as_of` — false for a
+    transaction pre-paid for a leg of the trip that hasn't begun yet,
+    even though the transaction itself is already real, past, and
+    charged (e.g. a flight or hotel paid for in September but booked for
+    a December leg, or for a Sub-Phase whose own date range hasn't been
+    reached by any real spending yet). Money already spent on a future
+    leg isn't "actual" for the trip-so-far yet — it becomes actual once
+    that leg's own start date arrives — so it must be excluded from both
+    the baseline and any in-route point, not just the ones whose own
+    transaction date happens to be in the future (which, for real
+    transaction data, never happens: only what's already been paid for
+    can appear here at all). A transaction whose phase is unresolved
+    (phase_id == 0, "unassigned") is never "reached" either, matching
+    every other actual-spend filter in this function.
+
+    `as_of` is deliberately not wall-clock "today": see
+    compute_actual_spending's own default for why it's instead the
+    latest date among this trip's own resolved transactions — a
+    Sub-Phase "starting" a few days before the most recent transaction
+    that's actually posted yet is still meaningfully in the future from
+    the data's own point of view, even if today's calendar date has
+    technically already passed that Sub-Phase's start date.
+    """
+
+    phase_start_by_id = {p.phase_id: p.start_date for p in phases_list}
+    sub_phase_start_by_id = {sp.sub_phase_id: sp.start_date for sp in sub_phases_list}
+
+    def _row_reached(row) -> bool:
+        phase_start = phase_start_by_id.get(row["phase_id"])
+        if phase_start is None or phase_start > as_of:
+            return False
+
+        sub_phase_id = int(row["sub_phase_id"])
+        if sub_phase_id:
+            sub_phase_start = sub_phase_start_by_id.get(sub_phase_id)
+            if sub_phase_start is not None and sub_phase_start > as_of:
+                return False
+
+        return True
+
+    if df.empty:
+        return pd.Series(dtype=bool)
+
+    return df.apply(_row_reached, axis=1)
+
+
+def _load_effective_transactions_for_actuals(db_dir: Path) -> pd.DataFrame:
+    """
+    Active transactions with phase, sub-phase, and amount overrides all
+    applied — the same "effective" view of the data the Review App and
+    Manage Sub-Phases page show, computed independently here since pages/
+    domain modules in this codebase don't share loader helpers across
+    files (see src/ui/pages/sub_phases.py's own _load_effective_transactions).
+    Amount overrides are applied (unlike sub_phases.py's own loader) since
+    getting the actual amount right matters here in a way it doesn't for
+    that page's allocation UI.
+    """
+
+    active_df = storage.load_active_transactions(db_dir)
+    _, imports_df = storage.load(db_dir)
+
+    phases_list = phases.load_phases(db_dir)
+    phase_overrides = phases.load_overrides(db_dir)
+    effective_df = phases.apply_overrides(active_df, imports_df, phase_overrides, phases_list)
+    effective_df = effective_df.merge(
+        imports_df[["import_id", "provider_id", "statement_period"]], on="import_id", how="left",
+    )
+
+    sub_phases_list = sub_phases.load_sub_phases(db_dir)
+    sub_phase_overrides = sub_phases.load_sub_phase_overrides(db_dir)
+    effective_df = sub_phases.apply_sub_phase_overrides(effective_df, sub_phase_overrides, sub_phases_list)
+
+    amount_overrides_map = amount_overrides.load_amount_overrides(db_dir)
+    return amount_overrides.apply_amount_overrides(effective_df, amount_overrides_map)
+
+
+def compute_actual_spending(
+    scenarios_list: list[routes.Scenario], db_dir: Path, extra_rates: tuple[fx.ExchangeRate, ...] = (),
+    as_of: date | None = None,
+) -> list[ActualSpendPoint]:
+    """
+    The Actual line: cumulative real spending for this route, built
+    purely from booked transaction data via the app's existing Phase/
+    Sub-Phase allocation — never from an LLM estimate, and never from
+    routes.py's own component-linking. Only transactions belonging to a
+    phase relevant to this route (see _relevant_phase_ids), dated on or
+    after the route's own start, AND whose resolved Phase/Sub-Phase has
+    already started on or before `as_of` (see _not_in_the_future) are
+    counted as points, so this never reaches back into an earlier,
+    unrelated leg of the trip, and never counts a leg that hasn't begun
+    yet just because it was already paid for in advance.
+
+    `as_of` defaults to the latest date among this trip's own resolved
+    transactions (project_id != 0) — deliberately not wall-clock
+    date.today(): a Sub-Phase whose start date is technically already in
+    the past by the calendar, but still after the most recent transaction
+    that's actually posted, hasn't been "reached" by any real spending
+    yet, and must stay off the graph until it has (overridable for
+    tests).
+
+    The graph itself starts at this route's first Sub-Phase (chronologically
+    earliest, among Sub-Phases of a relevant, already-reached Phase) — not
+    at the route's own start date. Everything before that Sub-Phase begins
+    stays off the graph entirely, folded into a baseline instead of shown
+    as its own point (see below): the point of the Sub-Phase system is
+    that it's the traveler's own deliberate breakdown of a Phase into
+    legs, so once a route has one, an unallocated transaction sitting in
+    the *current* (first-Sub-Phase-containing) Phase is just not-yet-
+    filed-in spend, not a leg of its own — unlike a whole earlier Phase,
+    which still counts in full even with no Sub-Phase breakdown at all
+    (see the baseline paragraph below). From the first Sub-Phase onward,
+    points are grouped one per Sub-Phase (never a bare date) for every
+    transaction whose Phase is relevant to this route. Each point sits at
+    its Sub-Phase's own end date (capped at `as_of` — see below) rather
+    than at whichever transaction date happens to fall inside it, so it
+    reads as "this leg is done" the same way the basic/comfort/luxury
+    trajectories place a point once a leg is reached, instead of
+    drifting to wherever spending happened to land within it. A
+    Sub-Phase with no end date set (or a bare-date bucket, which has no
+    Sub-Phase to anchor to) falls back to the latest transaction date it
+    contains. Points are then ordered by that date and turned into a
+    running cumulative total.
+
+    That running total is seeded with a baseline — every real,
+    already-reached transaction (project_id != 0, same "belongs to an
+    actual trip phase" filter as routes.historical_spending_transactions)
+    whose own Phase started before the Phase containing the first
+    Sub-Phase above (i.e. every earlier, already-fully-elapsed leg of the
+    trip, counted at Phase granularity regardless of whether *it* has any
+    Sub-Phases of its own) — never the current or a later Phase. Without
+    this, Actual would start near 0 while the basic/comfort/luxury
+    trajectories (whose own cumulative_spend already carries an
+    equivalent baseline, per the LLM's "cumulative_spend must run
+    correctly through the whole trip" instruction — see
+    build_trajectory_prompt) float far above it, even though both are
+    meant to read as the same "cumulative trip spend" quantity. The
+    baseline is computed independently here rather than reused from the
+    trajectory points themselves, for the same reason the rest of this
+    function never touches the LLM's own numbers: it must stay real data,
+    not an estimate.
+
+    If this route has no reached Sub-Phase yet at all (nothing to anchor
+    the graph's start to), this falls back to the coarser Phase/bare-date
+    behavior across the route's own date span instead of producing
+    nothing — Sub-Phase is always optional. Returns [] if the route has
+    no scenarios yet (nothing to scope "the trip" to) or no qualifying
+    transactions resolve to a NIS amount.
+    """
+
+    if not scenarios_list:
+        return []
+
+    route_start = min(s.start_date for s in scenarios_list)
+    phases_list = phases.load_phases(db_dir)
+    phase_by_id = {p.phase_id: p for p in phases_list}
+    relevant_phase_ids = _relevant_phase_ids(scenarios_list, phases_list)
+    if not relevant_phase_ids:
+        return []
+
+    effective_df = _load_effective_transactions_for_actuals(db_dir)
+    if effective_df.empty:
+        return []
+
+    effective_df = effective_df.copy()
+    effective_df["amount_nis"] = effective_df.apply(lambda row: fx.to_nis(row, extra_rates), axis=1)
+    resolved_df = effective_df[effective_df["amount_nis"].notna()]
+    if resolved_df.empty:
+        return []
+
+    if as_of is None:
+        trip_dates = resolved_df.loc[resolved_df["phase_id"] != 0, "date"]
+        if trip_dates.empty:
+            return []
+        as_of = trip_dates.max().date()
+
+    sub_phases_list = sub_phases.load_sub_phases(db_dir)
+    resolved_df = resolved_df[_not_in_the_future(resolved_df, phases_list, sub_phases_list, as_of)]
+    if resolved_df.empty:
+        return []
+
+    reached_relevant_sub_phases = [
+        sp for sp in sub_phases_list
+        if sp.phase_id in relevant_phase_ids and sp.start_date is not None and sp.start_date <= as_of
+    ]
+
+    if reached_relevant_sub_phases:
+        first_sub_phase = min(reached_relevant_sub_phases, key=lambda sp: sp.start_date)
+        anchor_start = phase_by_id[first_sub_phase.phase_id].start_date
+
+        phase_start = resolved_df["phase_id"].map(lambda pid: phase_by_id[pid].start_date if pid in phase_by_id else None)
+        baseline = resolved_df.loc[phase_start.notna() & (phase_start < anchor_start), "amount_nis"].sum()
+
+        scoped = resolved_df[(resolved_df["sub_phase_id"] != 0) & resolved_df["phase_id"].isin(relevant_phase_ids)]
+    else:
+        row_dates = resolved_df["date"].dt.date
+        baseline = resolved_df.loc[
+            (resolved_df["project_id"] != 0) & (row_dates < route_start), "amount_nis",
+        ].sum()
+        scoped = resolved_df[resolved_df["phase_id"].isin(relevant_phase_ids) & (row_dates >= route_start)]
+
+    if scoped.empty:
+        return []
+
+    sub_phase_by_id = {sp.sub_phase_id: sp for sp in sub_phases_list}
+
+    buckets: dict[tuple[str, int | date], dict] = {}
+    for row in scoped.itertuples():
+        row_date = row.date.date()
+        sub_phase_id = int(row.sub_phase_id)
+        if sub_phase_id:
+            key = ("sub_phase", sub_phase_id)
+            label = sub_phase_by_id[sub_phase_id].name
+        else:
+            key = ("date", row_date)
+            label = "Unallocated"
+
+        bucket = buckets.setdefault(key, {"max_date": row_date, "label": label, "spend": 0.0})
+        bucket["max_date"] = max(bucket["max_date"], row_date)
+        bucket["spend"] += row.amount_nis
+
+    # A Sub-Phase's point sits at its own end date — not at whichever
+    # transaction date happens to fall inside it — capped at `as_of` so a
+    # Sub-Phase that's been reached (see _not_in_the_future, which only
+    # requires its *start* date to be <= as_of) but hasn't fully elapsed
+    # yet still can't draw the line past the latest transaction that
+    # actually qualifies as Actual spending. A Sub-Phase with no end date
+    # set (or a bare-date bucket, which has no Sub-Phase to anchor to at
+    # all) falls back to the latest transaction date it contains instead.
+    for key, bucket in buckets.items():
+        sub_phase = sub_phase_by_id.get(key[1]) if key[0] == "sub_phase" else None
+        if sub_phase and sub_phase.end_date:
+            bucket["date"] = min(sub_phase.end_date, as_of)
+        else:
+            bucket["date"] = bucket["max_date"]
+
+    ordered = sorted(buckets.values(), key=lambda b: b["date"])
+
+    points = []
+    running = float(baseline)
+    for bucket in ordered:
+        running += bucket["spend"]
+        points.append(ActualSpendPoint(
+            date=bucket["date"], label=bucket["label"], point_spend=bucket["spend"], cumulative_spend=running,
+        ))
+
+    return points
 
 
 # ---------------------------------------------------------------------

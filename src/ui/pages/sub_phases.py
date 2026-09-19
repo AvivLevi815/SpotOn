@@ -66,6 +66,14 @@ def _confirm_delete_sub_phase_dialog(sub_phase: sub_phases.SubPhase) -> None:
         st.rerun()
 
 
+def _sorted_by_start_date_desc(sub_phases_list: list) -> list:
+    """Newest start date first, oldest at the bottom — a sub-phase with no start date at all sorts last, since there's no date to rank it by."""
+
+    dated = sorted((sp for sp in sub_phases_list if sp.start_date is not None), key=lambda sp: sp.start_date, reverse=True)
+    undated = [sp for sp in sub_phases_list if sp.start_date is None]
+    return dated + undated
+
+
 def _render_sub_phase_list(phase_sub_phases: list) -> None:
     if not phase_sub_phases:
         st.caption("No sub-phases yet for this phase.")
@@ -268,7 +276,7 @@ def main():
     selected_phase = next(p for p in phases_list if p.phase_id == selected_phase_id)
 
     all_sub_phases = sub_phases.load_sub_phases(DB_DIR)
-    phase_sub_phases = [sp for sp in all_sub_phases if sp.phase_id == selected_phase_id]
+    phase_sub_phases = _sorted_by_start_date_desc([sp for sp in all_sub_phases if sp.phase_id == selected_phase_id])
 
     st.subheader(f"Sub-phases in {selected_phase.name}")
     _render_sub_phase_list(phase_sub_phases)
