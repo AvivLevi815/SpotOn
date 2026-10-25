@@ -530,16 +530,18 @@ def _render_scenario_type_picker(scenario: routes.Scenario, components: list[rou
         # become "Fare", not linger as an accommodation line on a flight.
         # A component that's been renamed, priced, or joined by others is
         # left alone — this only ever touches the one nobody's used yet.
+        # Also resets it to "fixed" (Price field open, "Price unknown"
+        # unchecked) — the fresh default for whichever type it's now
+        # becoming, same as a newly created starter gets.
         old_defaults = routes.DEFAULT_COMPONENT_NAMES.get(scenario.type)
         new_defaults = routes.DEFAULT_COMPONENT_NAMES.get(type_)
         if (
             old_defaults and new_defaults and len(components) == 1
             and components[0].name == old_defaults[0]
-            and components[0].cost_source == "estimate"
             and components[0].manual_price == 0.0
             and components[0].researched_date is None
         ):
-            _save_component(dataclasses.replace(components[0], name=new_defaults[0]))
+            _save_component(dataclasses.replace(components[0], name=new_defaults[0], cost_source="fixed"))
         elif type_ in routes.TYPES_WITH_SIMPLE_PRICE_UI and not components:
             # A simple-price scenario's price is always backed by exactly
             # one component (see _render_scenario_edit's simplified Price
@@ -549,7 +551,7 @@ def _render_scenario_type_picker(scenario: routes.Scenario, components: list[rou
             all_components = routes.load_cost_components(DB_DIR)
             component = routes.CostComponent(
                 component_id=_next_id(all_components, "component_id"), scenario_id=scenario.scenario_id,
-                name=routes.DEFAULT_COMPONENT_NAMES[type_][0], cost_source="estimate", manual_price=0.0,
+                name=routes.DEFAULT_COMPONENT_NAMES[type_][0], cost_source="fixed", manual_price=0.0,
                 budget_cost=0.0, comfort_cost=0.0, luxury_cost=0.0, researched_date=None,
             )
             routes.save_cost_components(all_components + [component], DB_DIR)
@@ -709,7 +711,7 @@ def _render_component_controls(component: routes.CostComponent, linked_ids: list
 def _render_simple_price_live_controls(component: routes.CostComponent, linked_ids: list[int], priceable_df, links_all: list[routes.TransactionLink]) -> bool:
     """
     A simple-price scenario (see routes.TYPES_WITH_SIMPLE_PRICE_UI, e.g.
-    Flight or Other) is always backed by exactly one cost component (see
+    Flight, Ferry, or Other) is always backed by exactly one cost component (see
     _render_scenario_type_picker), but none of the generic per-component
     UI applies to it — no Name field, no delete button (there's exactly
     one component, not an optional list), no "Cost components" heading.
@@ -795,7 +797,7 @@ def _render_scenario_edit(scenario: routes.Scenario, components: list[routes.Cos
     new_comp_price_key = f"new_comp_price_{scenario.scenario_id}_{new_comp_gen}"
 
     # A simple-price scenario (routes.TYPES_WITH_SIMPLE_PRICE_UI — Flight,
-    # Other) doesn't need the general "Cost components" list at all — no
+    # Ferry, Other) doesn't need the general "Cost components" list at all — no
     # Name field, no Add-a-component form — just one Price field (right
     # under Label below) backed by a single always-present cost component
     # (see _render_scenario_type_picker, which guarantees one exists).
@@ -821,8 +823,14 @@ def _render_scenario_edit(scenario: routes.Scenario, components: list[routes.Cos
     # itself immediately instead — see Cost components below, and
     # _render_component_controls — so this form no longer needs to hold
     # any of that for an atomic multi-field commit.
+    # Destination and Other get their own, more natural field name for
+    # what's otherwise the same Label field — "Destination name" reads
+    # right for a place, "name" for a catch-all scenario — while Flight
+    # and Ferry keep the generic "Label" (e.g. "fly to Cairns").
+    label_text = {"daily_travel": "Destination name", "other": "name"}.get(scenario.type, "Label")
+
     with st.form(f"scenario_edit_form_{scenario.scenario_id}"):
-        label = st.text_input("Label", value=scenario.label, key=_scenario_label_key(scenario.scenario_id))
+        label = st.text_input(label_text, value=scenario.label, key=_scenario_label_key(scenario.scenario_id))
 
         simple_price_text = None
         if show_simple_price_ui and simple_component is not None:
@@ -841,12 +849,11 @@ def _render_scenario_edit(scenario: routes.Scenario, components: list[routes.Cos
             "Departure date" if scenario.type == "flight" else "Start date",
             value=scenario.start_date, key=f"scn_date_{scenario.scenario_id}",
         )
-        # A flight or Other scenario is a single point in time — no end
-        # date to show at all, not even a disabled one (unlike ferry,
-        # which still shows one disabled, since it's a less clear-cut
-        # case). has_duration stays False for both either way, so
-        # duration_days below still comes out None without end_date
-        # needing to exist.
+        # A simple-price scenario (Flight, Ferry, Other) is a single
+        # point in time — no end date to show at all, not even a
+        # disabled one. has_duration stays False for all three either
+        # way, so duration_days below still comes out None without
+        # end_date needing to exist.
         if scenario.type not in routes.TYPES_WITH_SIMPLE_PRICE_UI:
             end_date_default = (
                 scenario.start_date + timedelta(days=scenario.duration_days) if scenario.duration_days else scenario.start_date
@@ -859,7 +866,13 @@ def _render_scenario_edit(scenario: routes.Scenario, components: list[routes.Cos
                     if has_duration else f"{routes.SCENARIO_TYPES[scenario.type]} scenarios don't track an end date."
                 ),
             )
-        places = st.text_input("notes (optional)", value=scenario.places or "", key=f"scn_places_{scenario.scenario_id}")
+        # Destination and Other drop the notes field entirely — anything
+        # already stored (scenario.places) is left untouched rather than
+        # wiped, since there's no field here to edit it through anymore.
+        if scenario.type in ("daily_travel", "other"):
+            places = scenario.places
+        else:
+            places = st.text_input("notes (optional)", value=scenario.places or "", key=f"scn_places_{scenario.scenario_id}")
 
         save_col, cancel_col = st.columns(2)
         saved = save_col.form_submit_button(
@@ -1091,12 +1104,14 @@ def _create_and_open_new_scenario(route: routes.Route, left: routes.Scenario | N
     routes.save_scenarios(all_scenarios + [new_scenario], DB_DIR)
 
     # A single starter component (not a whole pre-filled set) so pricing
-    # it is "add what you need," not "fill in 4 boxes immediately."
+    # it is "add what you need," not "fill in 4 boxes immediately." Starts
+    # "fixed" (not "estimate") so its Price field is open right away —
+    # "Price unknown" is something the user opts into, not the default.
     all_components = routes.load_cost_components(DB_DIR)
     starter_name = routes.DEFAULT_COMPONENT_NAMES[DEFAULT_NEW_SCENARIO_TYPE][0]
     new_component = routes.CostComponent(
         component_id=_next_id(all_components, "component_id"), scenario_id=new_scenario_id,
-        name=starter_name, cost_source="estimate", manual_price=0.0,
+        name=starter_name, cost_source="fixed", manual_price=0.0,
         budget_cost=0.0, comfort_cost=0.0, luxury_cost=0.0, researched_date=None,
     )
     routes.save_cost_components(all_components + [new_component], DB_DIR)

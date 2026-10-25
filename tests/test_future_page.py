@@ -170,14 +170,48 @@ def test_pencil_button_opens_edit_mode(seeded_db):
     assert any(b.key == "scn_save_1" for b in at.button)
 
 
-def test_places_field_is_labeled_notes_optional(seeded_db):
+def test_places_field_is_labeled_notes_optional(two_scenario_db):
+    # Notes stays on Flight (and Ferry) — only Destination and Other drop it.
     at = AppTest.from_file(str(APP_PATH))
     at.run()
 
-    _enter_edit_mode(at)
+    _enter_edit_mode(at, scenario_id=2)
 
     assert not at.exception
-    assert at.text_input(key="scn_places_1").label == "notes (optional)"
+    assert at.text_input(key="scn_places_2").label == "notes (optional)"
+
+
+def test_destination_and_other_have_no_notes_field(seeded_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    _enter_edit_mode(at)  # scenario 1 is type daily_travel
+
+    assert not at.exception
+    assert not any(ti.key == "scn_places_1" for ti in at.text_input)
+
+
+def test_destination_label_field_is_renamed_destination_name(seeded_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    _enter_edit_mode(at)  # scenario 1 is type daily_travel
+
+    assert not at.exception
+    assert _scenario_label_field(at).label == "Destination name"
+
+
+def test_other_label_field_is_renamed_name(seeded_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.button(key="add_scenario_btn_1_1_0").click().run()
+    new_scenario = next(s for s in routes.load_scenarios(seeded_db) if s.scenario_id != 1)
+    at.selectbox(key=f"scn_type_{new_scenario.scenario_id}").select("other").run()
+
+    assert not at.exception
+    assert _scenario_label_field(at, scenario_id=new_scenario.scenario_id).label == "name"
+    assert not any(ti.key == f"scn_places_{new_scenario.scenario_id}" for ti in at.text_input)
 
 
 def test_unchecking_price_unknown_opens_the_price_field_without_a_separate_edit_click(seeded_db):
@@ -466,6 +500,9 @@ def test_new_scenario_starts_with_exactly_one_component(seeded_db):
     new_scenario = next(s for s in routes.load_scenarios(seeded_db) if s.scenario_id != 1)
     new_components = [c for c in routes.load_cost_components(seeded_db) if c.scenario_id == new_scenario.scenario_id]
     assert len(new_components) == 1
+    # "Price unknown" starts unchecked, not checked — a fresh scenario's
+    # starter component opens straight to its Price field.
+    assert new_components[0].cost_source == "fixed"
 
 
 def test_switching_type_swaps_the_untouched_starter_component(seeded_db):
@@ -554,11 +591,11 @@ def test_flight_scenario_shows_a_simplified_price_field_not_the_component_list(s
     fare = next(c for c in routes.load_cost_components(seeded_db) if c.scenario_id == new_scenario.scenario_id)
     assert fare.name == "Fare"
 
-    # The checkbox is there (price unknown by default, so no price field
-    # yet), but none of the generic per-component UI is: no Name field
-    # for the fare, no "Component names & prices" heading, no
+    # The checkbox is there, unchecked by default (so the Price field is
+    # already open), but none of the generic per-component UI is: no
+    # Name field for the fare, no "Component names & prices" heading, no
     # Add-a-component form.
-    assert any(cb.key == f"comp_notbooked_{fare.component_id}" for cb in at.checkbox)
+    assert at.checkbox(key=f"comp_notbooked_{fare.component_id}").value is False
     assert not any(ti.key == f"comp_name_{fare.component_id}" for ti in at.text_input)
     assert not any(ti.key and ti.key.startswith("new_comp_name_") for ti in at.text_input)
     assert not any("Component names & prices" in w.value for w in at.markdown)
@@ -578,7 +615,9 @@ def test_flight_scenario_labels_start_date_departure_and_hides_end_date(seeded_d
     assert not any(di.key == f"scn_enddate_{new_scenario.scenario_id}" for di in at.date_input)
 
 
-def test_flight_scenario_price_field_appears_once_unchecked(seeded_db):
+def test_flight_scenario_price_field_shown_by_default(seeded_db):
+    # "Price unknown" starts unchecked, so the Price field is already
+    # open without any extra click.
     at = AppTest.from_file(str(APP_PATH))
     at.run()
 
@@ -587,11 +626,25 @@ def test_flight_scenario_price_field_appears_once_unchecked(seeded_db):
     at.selectbox(key=f"scn_type_{new_scenario.scenario_id}").select("flight").run()
     fare = next(c for c in routes.load_cost_components(seeded_db) if c.scenario_id == new_scenario.scenario_id)
 
-    at.checkbox(key=f"comp_notbooked_{fare.component_id}").set_value(False)
+    assert not at.exception
+    assert fare.cost_source == "fixed"
+    assert any(ti.key == f"comp_price_{fare.component_id}" for ti in at.text_input)
+
+
+def test_flight_scenario_checking_price_unknown_hides_the_price_field(seeded_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.button(key="add_scenario_btn_1_1_0").click().run()
+    new_scenario = next(s for s in routes.load_scenarios(seeded_db) if s.scenario_id != 1)
+    at.selectbox(key=f"scn_type_{new_scenario.scenario_id}").select("flight").run()
+    fare = next(c for c in routes.load_cost_components(seeded_db) if c.scenario_id == new_scenario.scenario_id)
+
+    at.checkbox(key=f"comp_notbooked_{fare.component_id}").set_value(True)
     at.run()
 
     assert not at.exception
-    assert any(ti.key == f"comp_price_{fare.component_id}" for ti in at.text_input)
+    assert not any(ti.key == f"comp_price_{fare.component_id}" for ti in at.text_input)
 
 
 def test_flight_scenario_price_saves_correctly(seeded_db):
@@ -655,7 +708,8 @@ def test_other_scenario_shows_a_simplified_price_field_with_a_cost_component(see
     assert not at.exception
     cost = next(c for c in routes.load_cost_components(seeded_db) if c.scenario_id == new_scenario.scenario_id)
     assert cost.name == "Cost"
-    assert any(cb.key == f"comp_notbooked_{cost.component_id}" for cb in at.checkbox)
+    assert cost.cost_source == "fixed"
+    assert any(ti.key == f"comp_price_{cost.component_id}" for ti in at.text_input)
     assert not any(ti.key == f"comp_name_{cost.component_id}" for ti in at.text_input)
     assert not any("Component names & prices" in w.value for w in at.markdown)
 
@@ -695,6 +749,58 @@ def test_other_scenario_price_saves_correctly(seeded_db):
     updated = next(c for c in routes.load_cost_components(seeded_db) if c.component_id == cost.component_id)
     assert updated.cost_source == "fixed"
     assert updated.manual_price == 120.0
+
+
+def test_ferry_scenario_shows_a_simplified_price_field_not_the_component_list(seeded_db):
+    # Ferry now shares Flight/Other's simple-price UI: one "Fare"
+    # component, no "Cost components" list, no "Add a component" form.
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.button(key="add_scenario_btn_1_1_0").click().run()
+    new_scenario = next(s for s in routes.load_scenarios(seeded_db) if s.scenario_id != 1)
+    at.selectbox(key=f"scn_type_{new_scenario.scenario_id}").select("ferry").run()
+
+    assert not at.exception
+    fare = next(c for c in routes.load_cost_components(seeded_db) if c.scenario_id == new_scenario.scenario_id)
+    assert fare.name == "Fare"
+    assert fare.cost_source == "fixed"
+    assert any(ti.key == f"comp_price_{fare.component_id}" for ti in at.text_input)
+    assert not any(ti.key == f"comp_name_{fare.component_id}" for ti in at.text_input)
+    assert not any(ti.key and ti.key.startswith("new_comp_name_") for ti in at.text_input)
+    assert not any("Component names & prices" in w.value for w in at.markdown)
+
+
+def test_ferry_scenario_hides_end_date(seeded_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.button(key="add_scenario_btn_1_1_0").click().run()
+    new_scenario = next(s for s in routes.load_scenarios(seeded_db) if s.scenario_id != 1)
+    at.selectbox(key=f"scn_type_{new_scenario.scenario_id}").select("ferry").run()
+
+    assert not at.exception
+    date_input = at.date_input(key=f"scn_date_{new_scenario.scenario_id}")
+    assert date_input.label == "Start date"
+    assert not any(di.key == f"scn_enddate_{new_scenario.scenario_id}" for di in at.date_input)
+
+
+def test_ferry_scenario_price_saves_correctly(seeded_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    at.button(key="add_scenario_btn_1_1_0").click().run()
+    new_scenario = next(s for s in routes.load_scenarios(seeded_db) if s.scenario_id != 1)
+    at.selectbox(key=f"scn_type_{new_scenario.scenario_id}").select("ferry").run()
+    fare = next(c for c in routes.load_cost_components(seeded_db) if c.scenario_id == new_scenario.scenario_id)
+
+    at.text_input(key=f"comp_price_{fare.component_id}").set_value("85")
+    at.button(key=f"scn_save_{new_scenario.scenario_id}").click().run()
+
+    assert not at.exception
+    updated = next(c for c in routes.load_cost_components(seeded_db) if c.component_id == fare.component_id)
+    assert updated.cost_source == "fixed"
+    assert updated.manual_price == 85.0
 
 
 def test_estimate_prompt_persists_travel_style_and_marks_unpriced_components(seeded_db):
