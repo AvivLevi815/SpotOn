@@ -450,10 +450,9 @@ def test_adding_a_component_rejects_a_non_numeric_price(seeded_db):
     assert not any(c.name == "Flight" for c in routes.load_cost_components(seeded_db))
 
 
-def test_component_names_and_prices_is_a_read_only_recap(seeded_db):
-    # "Component names & prices" is no longer where a component is
-    # edited — see Cost components above for that — it's a plain recap
-    # of what's already saved: no Name field, no Price field, no toggle.
+def test_component_name_is_not_separately_editable(seeded_db):
+    # A component's name is shown (live, on its own card) but never
+    # editable from this screen — no Name field, no toggle to rename it.
     at = AppTest.from_file(str(APP_PATH))
     at.run()
 
@@ -462,8 +461,20 @@ def test_component_names_and_prices_is_a_read_only_recap(seeded_db):
     assert not at.exception
     assert not any(ti.key == "comp_name_1" for ti in at.text_input)
     assert not any(b.key == "comp_edit_toggle_1" for b in at.button)
-    assert any("Name: Accommodation" in w.value for w in at.markdown)
-    assert any("Price: unknown" in w.value for w in at.markdown)
+    assert any("Accommodation" in w.value for w in at.markdown)
+
+
+def test_no_redundant_component_recap_below_the_live_cards(seeded_db):
+    # "Component names & prices" used to duplicate what each live
+    # component card already shows (name, price) — dropped entirely to
+    # keep the edit view compact.
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    _enter_edit_mode(at)
+
+    assert not at.exception
+    assert not any("Component names & prices" in w.value for w in at.markdown)
 
 
 def test_component_can_be_added_and_removed(seeded_db):
@@ -691,7 +702,8 @@ def test_flight_scenario_with_multiple_components_falls_back_to_the_list(seeded_
     at.selectbox(key=f"scn_type_{new_scenario.scenario_id}").select("flight").run()
 
     assert not at.exception
-    assert any("Component names & prices" in w.value for w in at.markdown)
+    assert any("Cost components" in w.value for w in at.markdown)
+    assert any(ti.key and ti.key.startswith("new_comp_name_") for ti in at.text_input)
 
 
 def test_other_scenario_shows_a_simplified_price_field_with_a_cost_component(seeded_db):
@@ -1019,6 +1031,108 @@ def test_more_than_three_scenarios_wrap_rows_without_duplicating_a_plus(seeded_d
     assert len(plus_buttons) == 5
     assert len(plus_keys) == 5
     assert "add_scenario_btn_1_3_4" in plus_keys
+
+
+def test_editing_scenario_has_nothing_flanking_it_in_the_grid(two_scenario_db):
+    # Once scenario 1 is being edited, it's pulled out of the fence-post
+    # grid entirely (into its own centered section) — so the grid's only
+    # remaining "+" tiles are the ones framing scenario 2 alone, with no
+    # "+" (or node) left over where scenario 1 used to sit between them.
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    _enter_edit_mode(at, scenario_id=1)
+
+    assert not at.exception
+    plus_keys = {b.key for b in at.button if b.key and b.key.startswith("add_scenario_btn_1_")}
+    assert plus_keys == {"add_scenario_btn_1_0_2", "add_scenario_btn_1_2_0"}
+    # Scenario 1's own edit form is still rendered (just not in the grid).
+    assert any(b.key == "node_edit_cancel_1" for b in at.button)
+
+
+def test_editing_a_scenario_in_a_later_row_expands_it_in_place(seeded_db):
+    # Editing scenario 4 (the first node of the *second* fence-post row,
+    # out of 9) must not send it floating up above scenario 1-3's row —
+    # that row renders untouched above it, the dedicated section comes
+    # next, and only scenarios 5-9 reflow into fresh rows below.
+    scenarios = routes.load_scenarios(seeded_db)
+    for i in range(2, 10):
+        scenarios.append(routes.Scenario(
+            scenario_id=i, route_id=1, order_index=float(i), type="flight", label=f"Leg {i}",
+            start_date=date(2026, 9, 9 + i), duration_days=None, places=None,
+        ))
+    routes.save_scenarios(scenarios, seeded_db)
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    _enter_edit_mode(at, scenario_id=4)
+
+    assert not at.exception
+    # Row 1 (scenarios 1-3) is untouched: its own leading "+" and the
+    # chain connecting 1->2->3 are all still there, same as if nothing
+    # were being edited.
+    plus_keys = {b.key for b in at.button if b.key and b.key.startswith("add_scenario_btn_1_")}
+    assert {"add_scenario_btn_1_0_1", "add_scenario_btn_1_1_2", "add_scenario_btn_1_2_3"} <= plus_keys
+    # The gap scenario 4 left behind connects 3 directly to 5, and 5
+    # onward reflows into fresh rows (5,6,7 / 8,9).
+    assert {"add_scenario_btn_1_3_5", "add_scenario_btn_1_5_6", "add_scenario_btn_1_6_7", "add_scenario_btn_1_8_9"} <= plus_keys
+
+    # Render order (not just presence): scenarios 1-3 appear before
+    # scenario 4's own Cancel button, which appears before scenario 5.
+    button_keys = [b.key for b in at.button]
+    pos_3 = button_keys.index("node_delete_3")
+    pos_4_cancel = button_keys.index("node_edit_cancel_4")
+    pos_5 = button_keys.index("node_delete_5")
+    assert pos_3 < pos_4_cancel < pos_5
+
+
+def test_editing_scenario_shrinks_back_and_grid_is_restored_on_cancel(two_scenario_db):
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    _enter_edit_mode(at, scenario_id=1)
+    at.button(key="node_edit_cancel_1").click().run()
+
+    assert not at.exception
+    plus_keys = {b.key for b in at.button if b.key and b.key.startswith("add_scenario_btn_1_")}
+    assert plus_keys == {"add_scenario_btn_1_0_1", "add_scenario_btn_1_1_2", "add_scenario_btn_1_2_0"}
+
+
+def test_opening_a_second_edit_closes_the_first(two_scenario_db):
+    # Only one scenario is ever meant to be centered in edit mode at a
+    # time — clicking ✎ Edit on scenario 2 while scenario 1 is still open
+    # should switch the centered slot to scenario 2, not open both.
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    _enter_edit_mode(at, scenario_id=1)
+    at.button(key="node_edit_2").click().run()
+
+    assert not at.exception
+    assert not any(b.key == "node_edit_cancel_1" for b in at.button)
+    assert any(b.key == "node_edit_cancel_2" for b in at.button)
+    # Scenario 2 is now the centered one; scenario 1 sits alone in the
+    # grid (not flanked by scenario 2, which moved out of it).
+    plus_keys = {b.key for b in at.button if b.key and b.key.startswith("add_scenario_btn_1_")}
+    assert plus_keys == {"add_scenario_btn_1_0_1", "add_scenario_btn_1_1_0"}
+
+
+def test_opening_a_second_edit_discards_the_first_ones_unsaved_text(two_scenario_db):
+    # Typing into scenario 1's Label, then switching to scenario 2
+    # without saving or cancelling, discards that typed text — reopening
+    # scenario 1 later shows its real saved label, not the abandoned one.
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    _enter_edit_mode(at, scenario_id=1)
+    _scenario_label_field(at, scenario_id=1).set_value("Abandoned edit")
+    at.button(key="node_edit_2").click().run()
+    at.button(key="node_edit_cancel_2").click().run()
+    _enter_edit_mode(at, scenario_id=1)
+
+    assert not at.exception
+    assert _scenario_label_field(at, scenario_id=1).value == "Explore North Island"
 
 
 def test_card_total_cost_is_shown_in_green_near_the_delete_button(seeded_db):
