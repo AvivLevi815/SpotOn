@@ -2,6 +2,7 @@ import dataclasses
 import html
 import os
 import sys
+from contextlib import nullcontext
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -51,11 +52,7 @@ PLUS_WIDTH = 0.8
 #
 # Delete ✕ buttons (nodes, cost components): small, plain, red — the one
 # thing colored red anywhere here, since deleting is the actually
-# destructive action. comp_delete_ is additionally pinned to its card's
-# upper-right corner via position:absolute against that card's
-# position:relative — the "X on a window" look — which is why comp_card_
-# reserves top padding for it to sit above the fields instead of
-# overlapping the first one.
+# destructive action.
 #
 # The "+" add-scenario tile: "_standalone_" is the big inviting tile used
 # only when a route has no scenarios yet (nothing to attach to).
@@ -89,16 +86,6 @@ div[class*="st-key-comp_delete_"] button:hover {{
     background-color: {DANGER_RED};
     color: white;
     border-color: {DANGER_RED};
-}}
-div[class*="st-key-comp_card_"] {{
-    position: relative;
-    padding-top: 1.6rem;
-}}
-div[class*="st-key-comp_delete_"] {{
-    position: absolute;
-    top: 0.5rem;
-    right: 0.6rem;
-    z-index: 1;
 }}
 div[class*="st-key-add_scenario_tile_standalone_"] {{
     display: flex;
@@ -574,69 +561,112 @@ def _clear_scenario_edit_widget_state(scenario_id: int, components: list[routes.
         st.session_state.pop(f"comp_price_{component.component_id}", None)
 
 
+# At most one scenario is ever being edited at a time (see
+# _render_editing_scenario_section) — tracked as a single id rather than
+# a flag per scenario, so there's no way for two to end up simultaneously
+# "true" and no separate reconciliation pass needed to pick a winner.
+EDITING_SCENARIO_ID_KEY = "future_editing_scenario_id"
+
+
+def _editing_scenario_id() -> int | None:
+    return st.session_state.get(EDITING_SCENARIO_ID_KEY)
+
+
+def _start_editing_scenario(scenario_id: int, components_all: list[routes.CostComponent]) -> None:
+    """
+    Switches the single, globally-active edit target to scenario_id.
+    Whatever scenario was previously active (if any, and if different)
+    has its own unsaved edit-widget state discarded first — same as if
+    its own Cancel had been clicked — so reopening it later starts fresh
+    from the saved data rather than resurrecting abandoned, never-saved
+    text (see docs/decisions/2026-08-19).
+    """
+
+    previous_id = _editing_scenario_id()
+    if previous_id is not None and previous_id != scenario_id:
+        previous_components = [c for c in components_all if c.scenario_id == previous_id]
+        _clear_scenario_edit_widget_state(previous_id, previous_components)
+    st.session_state[EDITING_SCENARIO_ID_KEY] = scenario_id
+
+
+def _stop_editing_scenario() -> None:
+    st.session_state[EDITING_SCENARIO_ID_KEY] = None
+
+
 def _render_component_transaction_linker(component: routes.CostComponent, linked_ids: list[int], priceable_df, links_all: list[routes.TransactionLink]) -> None:
-    st.markdown("**Linked transactions**")
+    """
+    Collapsed into its own expander — collapsed by default when nothing
+    is linked yet (now the common case, since a fresh component opens
+    straight to its Price field rather than "Price unknown") so an
+    unused search box and "No transactions linked yet." caption don't
+    sit permanently expanded on every component; expanded by default the
+    moment something *is* linked, so existing links stay visible without
+    an extra click.
+    """
 
     linked_df = priceable_df[priceable_df["transaction_id"].isin(linked_ids)]
-    if linked_df.empty:
-        st.caption("No transactions linked yet.")
-    else:
-        # A single description line + its own button, rather than several
-        # side-by-side columns, since this lives inside a component's
-        # already-narrow mini-card.
-        for _, row in linked_df.iterrows():
-            st.write(f"{row['date'].date().isoformat()} — {row['business_name']} — {row['charged_amount']:.2f} {row['charged_currency']}")
-            if st.button("Unlink", key=f"unlink_{component.component_id}_{int(row['transaction_id'])}"):
-                new_links = [
-                    l for l in links_all
-                    if not (l.component_id == component.component_id and l.transaction_id == int(row["transaction_id"]))
-                ]
-                routes.save_transaction_links(new_links, DB_DIR)
-                st.rerun()
+    label = f"Linked transactions ({len(linked_df)})" if not linked_df.empty else "Link a transaction"
 
-    query = st.text_input(
-        "Search transactions (id, date, name, or amount)", key=f"txn_search_{component.component_id}",
-    )
-    if not query:
-        return
+    with st.expander(label, expanded=not linked_df.empty):
+        if linked_df.empty:
+            st.caption("No transactions linked yet.")
+        else:
+            # A single description line + its own button, rather than several
+            # side-by-side columns, since this lives inside a component's
+            # already-narrow mini-card.
+            for _, row in linked_df.iterrows():
+                st.write(f"{row['date'].date().isoformat()} — {row['business_name']} — {row['charged_amount']:.2f} {row['charged_currency']}")
+                if st.button("Unlink", key=f"unlink_{component.component_id}_{int(row['transaction_id'])}"):
+                    new_links = [
+                        l for l in links_all
+                        if not (l.component_id == component.component_id and l.transaction_id == int(row["transaction_id"]))
+                    ]
+                    routes.save_transaction_links(new_links, DB_DIR)
+                    st.rerun()
 
-    q = query.strip().lower()
+        query = st.text_input(
+            "Search transactions (id, date, name, or amount)", key=f"txn_search_{component.component_id}",
+        )
+        if not query:
+            return
 
-    def _matches(row) -> bool:
-        haystack = " ".join([
-            str(int(row["transaction_id"])), row["date"].date().isoformat(),
-            str(row["business_name"]), f"{row['charged_amount']:.2f}",
-        ]).lower()
-        return q in haystack
+        q = query.strip().lower()
 
-    results = priceable_df[priceable_df.apply(_matches, axis=1)]
-    results = results[~results["transaction_id"].isin(linked_ids)].head(20)
+        def _matches(row) -> bool:
+            haystack = " ".join([
+                str(int(row["transaction_id"])), row["date"].date().isoformat(),
+                str(row["business_name"]), f"{row['charged_amount']:.2f}",
+            ]).lower()
+            return q in haystack
 
-    if results.empty:
-        st.caption("No matching transactions.")
-        return
+        results = priceable_df[priceable_df.apply(_matches, axis=1)]
+        results = results[~results["transaction_id"].isin(linked_ids)].head(20)
 
-    option_ids = results["transaction_id"].astype(int).tolist()
+        if results.empty:
+            st.caption("No matching transactions.")
+            return
 
-    def _format_option(transaction_id: int) -> str:
-        row = results[results["transaction_id"] == transaction_id].iloc[0]
-        return f"{row['date'].date().isoformat()} — {row['business_name']} — {row['charged_amount']:.2f} {row['charged_currency']}"
+        option_ids = results["transaction_id"].astype(int).tolist()
 
-    selected = st.multiselect(
-        "Matches", options=option_ids, format_func=_format_option, key=f"txn_matches_{component.component_id}",
-    )
+        def _format_option(transaction_id: int) -> str:
+            row = results[results["transaction_id"] == transaction_id].iloc[0]
+            return f"{row['date'].date().isoformat()} — {row['business_name']} — {row['charged_amount']:.2f} {row['charged_currency']}"
 
-    if selected and st.button("Link selected", key=f"link_btn_{component.component_id}"):
-        all_links = routes.load_transaction_links(DB_DIR)
-        next_link_id = _next_id(all_links, "link_id")
-        new_links = list(all_links)
-        for transaction_id in selected:
-            new_links.append(routes.TransactionLink(
-                link_id=next_link_id, component_id=component.component_id, transaction_id=transaction_id,
-            ))
-            next_link_id += 1
-        routes.save_transaction_links(new_links, DB_DIR)
-        st.rerun()
+        selected = st.multiselect(
+            "Matches", options=option_ids, format_func=_format_option, key=f"txn_matches_{component.component_id}",
+        )
+
+        if selected and st.button("Link selected", key=f"link_btn_{component.component_id}"):
+            all_links = routes.load_transaction_links(DB_DIR)
+            next_link_id = _next_id(all_links, "link_id")
+            new_links = list(all_links)
+            for transaction_id in selected:
+                new_links.append(routes.TransactionLink(
+                    link_id=next_link_id, component_id=component.component_id, transaction_id=transaction_id,
+                ))
+                next_link_id += 1
+            routes.save_transaction_links(new_links, DB_DIR)
+            st.rerun()
 
 
 def _component_not_booked(component: routes.CostComponent) -> bool:
@@ -654,22 +684,25 @@ def _render_component_controls(component: routes.CostComponent, linked_ids: list
     shared Save button below: pricing a component is its own complete
     action (same as linking a transaction, or toggling the checkbox
     itself), not a scenario-level edit that needs to commit atomically
-    alongside Label/dates/notes. Name is no longer edited here at all —
-    see _render_scenario_edit's read-only "Component names & prices"
-    recap. Returns the component's current not_booked state, for the
-    scenario form to decide whether to show a Price field of its own
-    (only the simple-price UI's single component still needs one there).
+    alongside Label/dates/notes. Name is no longer edited here at all.
+    Returns the component's current not_booked state, for the scenario
+    form to decide whether to show a Price field of its own (only the
+    simple-price UI's single component still needs one there).
     """
 
-    with st.container(key=f"comp_card_{component.component_id}", border=True):
-        if st.button("✕", key=f"comp_delete_{component.component_id}", help="Remove this component"):
+    with st.container(key=f"comp_card_{component.component_id}", border=True, gap="xsmall"):
+        # Name and delete share a row (same pattern as the scenario
+        # card's own title row) rather than the delete button floating
+        # via absolute-position CSS over reserved top padding — one less
+        # row of vertical space per component.
+        name_col, delete_col = st.columns([5, 1])
+        name_col.markdown(f"**{component.name}**")
+        if delete_col.button("✕", key=f"comp_delete_{component.component_id}", help="Remove this component"):
             all_components = routes.load_cost_components(DB_DIR)
             routes.save_cost_components([c for c in all_components if c.component_id != component.component_id], DB_DIR)
             all_links = routes.load_transaction_links(DB_DIR)
             routes.save_transaction_links([l for l in all_links if l.component_id != component.component_id], DB_DIR)
             st.rerun()
-
-        st.markdown(f"**{component.name}**")
 
         notbooked_key = f"comp_notbooked_{component.component_id}"
         not_booked = _component_not_booked(component)
@@ -677,11 +710,24 @@ def _render_component_controls(component: routes.CostComponent, linked_ids: list
         if not not_booked:
             _render_component_transaction_linker(component, linked_ids, priceable_df, links_all)
             if not linked_ids:
-                with st.form(f"comp_price_form_{component.component_id}"):
-                    price_text = st.text_input(
-                        "Price (NIS)", value=f"{component.manual_price:g}", key=f"comp_price_{component.component_id}",
-                    )
-                    if st.form_submit_button("Save price", key=f"comp_price_save_{component.component_id}"):
+                # border=False: this form already sits inside comp_card_'s
+                # own bordered container — a second nested border here is
+                # just extra padding with nothing to delineate.
+                with st.form(f"comp_price_form_{component.component_id}", border=False), st.container(gap="xsmall"):
+                    # [2, 1] rather than a narrower split for "Save" —
+                    # this card now lives in the (halved-width) right
+                    # column of the edit layout, so a slimmer button
+                    # column wraps its own label onto two lines.
+                    price_col, save_col = st.columns([2, 1])
+                    with price_col:
+                        price_text = st.text_input(
+                            "Price (NIS)", value=f"{component.manual_price:g}", key=f"comp_price_{component.component_id}",
+                        )
+                    with save_col:
+                        submitted = st.form_submit_button(
+                            "Save", key=f"comp_price_save_{component.component_id}", use_container_width=True,
+                        )
+                    if submitted:
                         try:
                             price = float(price_text)
                         except ValueError:
@@ -781,7 +827,23 @@ def _render_scenario_view(scenario: routes.Scenario, components: list[routes.Cos
 
 
 def _render_scenario_edit(scenario: routes.Scenario, components: list[routes.CostComponent], links_by_component: dict[int, list[int]], priceable_df, links_all: list[routes.TransactionLink]) -> None:
-    _render_scenario_type_picker(scenario, components)
+    """
+    Two side-by-side columns rather than one long stack: the left column
+    is "what this scenario is" (Type, Label, dates, Save/Cancel) — the
+    part every scenario has regardless of type; the right column is
+    "what it costs" (the live cost-component cards for Destination, or
+    the single component's live checkbox/linker for a simple-price type)
+    — the part that can genuinely run long once there are several
+    components. Splitting them means the component list grows downward
+    in its own column instead of pushing Save/Cancel (and everything
+    else) below the fold. See EDIT_NODE_WIDTH — the centered edit card
+    is widened specifically to give this two-column layout room.
+    """
+
+    left_col, right_col = st.columns(2)
+
+    with left_col:
+        _render_scenario_type_picker(scenario, components)
 
     has_duration = scenario.type in routes.TYPES_WITH_DURATION
     # Suffixed with a generation number that bumps every time a component
@@ -808,64 +870,75 @@ def _render_scenario_edit(scenario: routes.Scenario, components: list[routes.Cos
     simple_component = components[0] if (show_simple_price_ui and components) else None
 
     if show_simple_price_ui:
-        simple_not_booked = (
-            _render_simple_price_live_controls(
-                simple_component, links_by_component.get(simple_component.component_id, []), priceable_df, links_all,
+        with right_col:
+            simple_not_booked = (
+                _render_simple_price_live_controls(
+                    simple_component, links_by_component.get(simple_component.component_id, []), priceable_df, links_all,
+                )
+                if simple_component is not None else True
             )
-            if simple_component is not None else True
-        )
 
-    # The scenario's own fields (right under the Type picker) live in
-    # their own form — its Save/Cancel only ever commits Label/dates/
-    # notes (and, for a simple-price scenario, that single Price field).
-    # Every cost-component action for a Destination-type scenario
-    # (checkbox, transaction link, manual price, add, delete) saves
-    # itself immediately instead — see Cost components below, and
-    # _render_component_controls — so this form no longer needs to hold
-    # any of that for an atomic multi-field commit.
+    # The scenario's own fields live in their own form — its Save/Cancel
+    # only ever commits Label/dates/notes (and, for a simple-price
+    # scenario, that single Price field — still form-bound here, since
+    # it needs to save atomically with the rest, unlike a Destination's
+    # per-component prices, which each save immediately on their own —
+    # see Cost components below, and _render_component_controls).
     # Destination and Other get their own, more natural field name for
     # what's otherwise the same Label field — "Destination name" reads
     # right for a place, "name" for a catch-all scenario — while Flight
     # and Ferry keep the generic "Label" (e.g. "fly to Cairns").
     label_text = {"daily_travel": "Destination name", "other": "name"}.get(scenario.type, "Label")
 
-    with st.form(f"scenario_edit_form_{scenario.scenario_id}"):
+    # border=False: this form already sits inside the scenario card's own
+    # bordered container (and, while being edited, inside the dedicated
+    # centered section too) — a second nested border is just extra
+    # padding with nothing left to delineate.
+    with left_col, st.form(f"scenario_edit_form_{scenario.scenario_id}", border=False), st.container(gap="xsmall"):
         label = st.text_input(label_text, value=scenario.label, key=_scenario_label_key(scenario.scenario_id))
 
         simple_price_text = None
-        if show_simple_price_ui and simple_component is not None:
+        show_simple_price_field = (
+            show_simple_price_ui and simple_component is not None and not simple_not_booked
+            and not links_by_component.get(simple_component.component_id, [])
+        )
+        if show_simple_price_field:
             # No manual Price field once a real transaction is linked —
             # its NIS total is already derived from that transaction (see
             # component_cost), so there's nothing left for the traveler to
             # type in; showing an editable box next to it would just
             # invite a redundant, easily-contradicting second number.
-            simple_linked_ids = links_by_component.get(simple_component.component_id, [])
-            if not simple_not_booked and not simple_linked_ids:
-                simple_price_text = st.text_input(
-                    "Price (NIS)", value=f"{simple_component.manual_price:g}", key=f"comp_price_{simple_component.component_id}",
-                )
+            simple_price_text = st.text_input(
+                "Price (NIS)", value=f"{simple_component.manual_price:g}", key=f"comp_price_{simple_component.component_id}",
+            )
 
-        start_date = st.date_input(
-            "Departure date" if scenario.type == "flight" else "Start date",
-            value=scenario.start_date, key=f"scn_date_{scenario.scenario_id}",
-        )
         # A simple-price scenario (Flight, Ferry, Other) is a single
         # point in time — no end date to show at all, not even a
         # disabled one. has_duration stays False for all three either
         # way, so duration_days below still comes out None without
-        # end_date needing to exist.
-        if scenario.type not in routes.TYPES_WITH_SIMPLE_PRICE_UI:
+        # end_date needing to exist. When there IS an end date, it shares
+        # a row with Start date instead of each taking its own.
+        show_end_date = scenario.type not in routes.TYPES_WITH_SIMPLE_PRICE_UI
+        date_col, enddate_col = st.columns(2) if show_end_date else (nullcontext(), None)
+
+        with date_col:
+            start_date = st.date_input(
+                "Departure date" if scenario.type == "flight" else "Start date",
+                value=scenario.start_date, key=f"scn_date_{scenario.scenario_id}",
+            )
+        if show_end_date:
             end_date_default = (
                 scenario.start_date + timedelta(days=scenario.duration_days) if scenario.duration_days else scenario.start_date
             )
-            end_date = st.date_input(
-                "End date", value=end_date_default,
-                key=f"scn_enddate_{scenario.scenario_id}", disabled=not has_duration,
-                help=(
-                    "For your own reference — doesn't affect any cost."
-                    if has_duration else f"{routes.SCENARIO_TYPES[scenario.type]} scenarios don't track an end date."
-                ),
-            )
+            with enddate_col:
+                end_date = st.date_input(
+                    "End date", value=end_date_default,
+                    key=f"scn_enddate_{scenario.scenario_id}", disabled=not has_duration,
+                    help=(
+                        "For your own reference — doesn't affect any cost."
+                        if has_duration else f"{routes.SCENARIO_TYPES[scenario.type]} scenarios don't track an end date."
+                    ),
+                )
         # Destination and Other drop the notes field entirely — anything
         # already stored (scenario.places) is left untouched rather than
         # wiped, since there's no field here to edit it through anymore.
@@ -913,35 +986,32 @@ def _render_scenario_edit(scenario: routes.Scenario, components: list[routes.Cos
             # changed before it's instantiated again.
             st.session_state[f"node_expander_{scenario.scenario_id}"] = False
             st.session_state[f"future_just_saved_{scenario.scenario_id}"] = True
-            st.session_state[f"future_editing_{scenario.scenario_id}"] = False
+            _stop_editing_scenario()
             st.rerun()
     elif cancelled:
         _clear_scenario_edit_widget_state(scenario.scenario_id, components)
-        st.session_state[f"future_editing_{scenario.scenario_id}"] = False
+        _stop_editing_scenario()
         st.rerun()
 
     # Everything about this scenario's cost components — the live
-    # checkbox/linker/price cards, adding a new one, and a plain
-    # read-only recap of what's currently saved — renders after the
-    # scenario's own form, not inside it: see _render_component_controls
+    # checkbox/linker/price cards, and adding a new one — renders after
+    # the scenario's own form, not inside it: see _render_component_controls
     # for why each of those already saves itself immediately, rather
     # than needing this scenario's Save button at all.
     if not show_simple_price_ui:
-        st.divider()
-        not_booked_by_component: dict[int, bool] = {}
-        if components:
-            st.markdown("**Cost components**")
-            for component in sorted(components, key=lambda c: c.component_id):
-                linked_ids = links_by_component.get(component.component_id, [])
-                not_booked_by_component[component.component_id] = _render_component_controls(
-                    component, linked_ids, priceable_df, links_all,
-                )
+        with right_col:
+            if components:
+                st.markdown("**Cost components**")
+                with st.container(gap="xsmall"):
+                    for component in sorted(components, key=lambda c: c.component_id):
+                        linked_ids = links_by_component.get(component.component_id, [])
+                        _render_component_controls(component, linked_ids, priceable_df, links_all)
 
-        st.divider()
-        with st.form(f"add_component_form_{scenario.scenario_id}"):
-            new_comp_name = st.text_input("New component name", key=new_comp_name_key)
-            new_comp_price_text = st.text_input("New component price (optional)", key=new_comp_price_key)
-            added = st.form_submit_button("Add component", use_container_width=True)
+            with st.expander("+ Add a component"):
+                with st.form(f"add_component_form_{scenario.scenario_id}", border=False), st.container(gap="xsmall"):
+                    new_comp_name = st.text_input("New component name", key=new_comp_name_key)
+                    new_comp_price_text = st.text_input("New component price (optional)", key=new_comp_price_key)
+                    added = st.form_submit_button("Add component", use_container_width=True)
 
         if added:
             new_comp_price: float | None = None
@@ -974,23 +1044,6 @@ def _render_scenario_edit(scenario: routes.Scenario, components: list[routes.Cos
                 st.session_state[new_comp_gen_key] = new_comp_gen + 1
                 st.rerun()
 
-        # A plain recap, not editable here — see Cost components above
-        # for actually changing a price (or linking a transaction);
-        # Name is no longer renamed from this screen at all.
-        if components:
-            st.divider()
-            st.markdown("**Component names & prices**")
-            for component in sorted(components, key=lambda c: c.component_id):
-                not_booked = not_booked_by_component[component.component_id]
-                if not_booked:
-                    price_display = "unknown"
-                else:
-                    linked_ids = links_by_component.get(component.component_id, [])
-                    booked = routes.component_cost(component, linked_ids, priceable_df, fx.load_cache(DB_DIR))["booked"]
-                    price_display = f"{booked:,.2f} NIS"
-                st.write(f"Name: {component.name}")
-                st.write(f"Price: {price_display}")
-
 
 def _render_node_title(label: str) -> None:
     """
@@ -1013,7 +1066,7 @@ def _render_node_title(label: str) -> None:
 
 
 def _render_scenario_card(
-    scenario: routes.Scenario, cost: dict, components: list[routes.CostComponent],
+    scenario: routes.Scenario, cost: dict, components_all: list[routes.CostComponent],
     links_by_component: dict[int, list[int]], priceable_df, links_all: list[routes.TransactionLink],
 ) -> None:
     """
@@ -1023,9 +1076,13 @@ def _render_scenario_card(
     position number) whose own click-to-open/close IS the "click a node
     to see its details" interaction. Expanding shows a read-only view by
     default; the ✎ button switches that same spot into the editable
-    form.
+    form. Takes every component in the route (not just this scenario's
+    own) because switching which scenario is being edited needs to reach
+    into whichever scenario was previously active — see
+    _start_editing_scenario.
     """
 
+    components = [c for c in components_all if c.scenario_id == scenario.scenario_id]
     just_saved = st.session_state.pop(f"future_just_saved_{scenario.scenario_id}", False)
     card_key = f"node_card_{scenario.scenario_id}" + ("_justsaved" if just_saved else "")
 
@@ -1048,12 +1105,11 @@ def _render_scenario_card(
             if cost["unresolved_count"]:
                 st.caption(f"⚠️ {cost['unresolved_count']} linked transaction(s) excluded (bank-pending or no exchange rate).")
 
-            editing_key = f"future_editing_{scenario.scenario_id}"
-            if st.session_state.get(editing_key, False):
+            if _editing_scenario_id() == scenario.scenario_id:
                 _render_scenario_edit(scenario, components, links_by_component, priceable_df, links_all)
             else:
                 if st.button("✎ Edit", key=f"node_edit_{scenario.scenario_id}"):
-                    st.session_state[editing_key] = True
+                    _start_editing_scenario(scenario.scenario_id, components_all)
                     st.rerun()
                 _render_scenario_view(scenario, components, links_by_component, priceable_df)
 
@@ -1117,7 +1173,7 @@ def _create_and_open_new_scenario(route: routes.Route, left: routes.Scenario | N
     routes.save_cost_components(all_components + [new_component], DB_DIR)
 
     st.session_state[f"node_expander_{new_scenario_id}"] = True
-    st.session_state[f"future_editing_{new_scenario_id}"] = True
+    _start_editing_scenario(new_scenario_id, all_components + [new_component])
     st.rerun()
 
 
@@ -1144,6 +1200,48 @@ def _render_add_scenario_tile(route: routes.Route, left: routes.Scenario | None,
 # narrow row.
 NODES_PER_ROW = 3
 
+# How much wider than a normal node column the centered edit card gets —
+# most of a full fence-post row's width (same total as row_widths below),
+# with the small leftover split evenly into the two spacer columns on
+# either side so it's actually centered, not pinned to one edge. Wide
+# enough for the edit form's own internal two-column layout (see
+# _render_scenario_edit) to have real room on each side, not just double
+# a normal node.
+EDIT_NODE_WIDTH = NODE_WIDTH * 3.5
+EDIT_SPACER_WIDTH = 0.85
+
+
+def _resolve_editing_scenario(scenarios_list: list[routes.Scenario]) -> routes.Scenario | None:
+    """
+    The one scenario (if any) currently in edit mode — looked up by the
+    single active id from _editing_scenario_id (see
+    _start_editing_scenario for why there's only ever one). None if
+    nothing's being edited, or if the previously-active id no longer
+    matches any scenario in this route (e.g. it was just deleted).
+    """
+
+    editing_id = _editing_scenario_id()
+    if editing_id is None:
+        return None
+    return next((s for s in scenarios_list if s.scenario_id == editing_id), None)
+
+
+def _render_editing_scenario_section(
+    scenario: routes.Scenario, cost: dict, components_all: list[routes.CostComponent],
+    links_by_component: dict[int, list[int]], priceable_df, links_all: list[routes.TransactionLink],
+) -> None:
+    """
+    The scenario being edited, alone in its own row — double-width and
+    horizontally centered via equal spacer columns on either side, with
+    nothing else sharing the row — rather than squeezed into its normal
+    fence-post slot, where its full edit form (Label, dates, every cost
+    component) would force the card to stay slim and just grow tall.
+    """
+
+    _, center_col, _ = st.columns([EDIT_SPACER_WIDTH, EDIT_NODE_WIDTH, EDIT_SPACER_WIDTH])
+    with center_col:
+        _render_scenario_card(scenario, cost, components_all, links_by_component, priceable_df, links_all)
+
 
 def _render_route_scenarios(
     route: routes.Route, scenarios_list: list[routes.Scenario], scenario_costs: list[dict],
@@ -1168,19 +1266,69 @@ def _render_route_scenarios(
     where this row's real nodes run out) just renders that slot empty —
     same width, no content — so every node lines up the same size on
     every row.
+
+    Whichever scenario (if any) is currently being edited is pulled out
+    of this grid and rendered in its own full-width centered row at
+    EDIT_NODE_WIDTH (most of a full row's width) — see
+    _render_editing_scenario_section — but *in place*: every row that
+    came entirely before its row renders untouched above it, then the
+    dedicated row, then every remaining scenario reflows into fresh
+    NODES_PER_ROW rows below, starting right where it left off — rather
+    than the edited scenario jumping to the very top of the whole grid
+    regardless of where it actually sits in the route. Since it's simply
+    absent from the list once removed, its former left/right neighbors
+    become adjacent and the existing fence-post math naturally places a
+    single "+" in the gap it left behind within each of those two
+    sub-sequences — no per-neighbor special-casing needed. Reappearing
+    in its normal slot (and the grid reflowing back to fill the gap)
+    once editing ends is this same mechanism in reverse.
     """
 
     st.markdown(NODE_CARD_CSS, unsafe_allow_html=True)
 
+    editing_scenario = _resolve_editing_scenario(scenarios_list)
+    editing_cost = None
+    dedicated_row_start = None
+    if editing_scenario is not None:
+        cost_by_id = {s.scenario_id: c for s, c in zip(scenarios_list, scenario_costs)}
+        editing_cost = cost_by_id[editing_scenario.scenario_id]
+        # The row the edited scenario originally fell in (rounded down to
+        # a NODES_PER_ROW boundary) — everything in or after that row
+        # reflows; everything before it is untouched by the removal.
+        original_index = scenarios_list.index(editing_scenario)
+        dedicated_row_start = (original_index // NODES_PER_ROW) * NODES_PER_ROW
+
+        remaining = [
+            (s, c) for s, c in zip(scenarios_list, scenario_costs) if s.scenario_id != editing_scenario.scenario_id
+        ]
+        scenarios_list = [s for s, _ in remaining]
+        scenario_costs = [c for _, c in remaining]
+
+    def _render_dedicated_row() -> None:
+        if dedicated_row_start:  # there's at least one untouched row above it
+            st.divider()
+        _render_editing_scenario_section(
+            editing_scenario, editing_cost, components_all, links_by_component, priceable_df, links_all,
+        )
+        st.divider()
+
     if not scenarios_list:
-        columns = st.columns(3)
-        with columns[0]:
-            _render_add_scenario_tile(route, None, None, standalone=True)
+        if editing_scenario is not None:
+            _render_dedicated_row()
+        else:
+            columns = st.columns(3)
+            with columns[0]:
+                _render_add_scenario_tile(route, None, None, standalone=True)
         return
 
     row_widths = [PLUS_WIDTH] + [NODE_WIDTH, PLUS_WIDTH] * NODES_PER_ROW
+    dedicated_row_rendered = editing_scenario is None
 
     for row_start in range(0, len(scenarios_list), NODES_PER_ROW):
+        if not dedicated_row_rendered and row_start == dedicated_row_start:
+            _render_dedicated_row()
+            dedicated_row_rendered = True
+
         row_items = list(zip(scenarios_list, scenario_costs))[row_start:row_start + NODES_PER_ROW]
         columns = st.columns(row_widths)
 
@@ -1196,11 +1344,16 @@ def _render_route_scenarios(
             global_i = row_start + offset
             scenario, cost = row_items[offset]
             with node_col:
-                comps = [c for c in components_all if c.scenario_id == scenario.scenario_id]
-                _render_scenario_card(scenario, cost, comps, links_by_component, priceable_df, links_all)
+                _render_scenario_card(scenario, cost, components_all, links_by_component, priceable_df, links_all)
             with plus_col:
                 right_neighbor = scenarios_list[global_i + 1] if global_i + 1 < len(scenarios_list) else None
                 _render_add_scenario_tile(route, scenario, right_neighbor)
+
+    # The edited scenario was in the last (possibly partial) row — the
+    # loop above never reached a row_start equal to dedicated_row_start
+    # because the list is now one item shorter, so render it here instead.
+    if not dedicated_row_rendered:
+        _render_dedicated_row()
 
 
 def _render_route_detail(route: routes.Route) -> None:
