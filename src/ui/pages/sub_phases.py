@@ -260,7 +260,12 @@ def main():
             st.success(st.session_state.pop(key))
 
     phases.ensure_seeded(DB_DIR)
-    phases_list = phases.load_phases(DB_DIR)
+    # Newest start date first — phases.csv's own row order doesn't follow
+    # start_date, so without this the dropdown's default (index 0, since
+    # none is passed below) would just be whatever phase happened to be
+    # seeded or added first, not the one most relevant to a trip in
+    # progress (its furthest-out, most-recently-started phase).
+    phases_list = sorted(phases.load_phases(DB_DIR), key=lambda p: p.start_date, reverse=True)
 
     if not phases_list:
         st.info("No phases yet — add one from the Home page first.")

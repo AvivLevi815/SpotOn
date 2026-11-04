@@ -279,3 +279,30 @@ def test_no_phases_yet_shows_info_message(tmp_path, monkeypatch):
 
     assert not at.exception
     assert any("add one from the Home page" in i.value for i in at.info)
+
+
+def test_phase_dropdown_defaults_to_the_latest_start_date_not_csv_order(tmp_path, monkeypatch):
+    # phases.csv isn't stored in start_date order (a phase added later can
+    # still have an earlier start_date than one added before it) — the
+    # dropdown must sort by start_date itself rather than trusting file
+    # order, and default to the phase furthest in the future, not
+    # whichever happened to be first on disk.
+    db_dir = tmp_path / "db"
+    phases.save_projects([
+        phases.Project(project_id=1, name="2026 Trip", start_date=date(2026, 1, 1), end_date=date(2026, 12, 31)),
+    ], db_dir)
+    phases.save_phases([
+        phases.Phase(phase_id=1, project_id=1, name="Thailand", start_date=date(2026, 1, 16), end_date=date(2026, 2, 26)),
+        phases.Phase(phase_id=2, project_id=1, name="Pre Trip", start_date=date(2025, 12, 1), end_date=date(2026, 1, 15)),
+        phases.Phase(phase_id=3, project_id=1, name="New Zealand", start_date=date(2026, 10, 6), end_date=date(2026, 12, 9)),
+    ], db_dir)
+    monkeypatch.setenv("SPOTON_DB_DIR", str(db_dir))
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.run()
+
+    assert not at.exception
+    phase_selector = at.selectbox(key="manage_subphases_phase_selector")
+    assert phase_selector.value == 3
+    assert phase_selector.options == ["New Zealand", "Thailand", "Pre Trip"]
+    assert any("Sub-phases in New Zealand" in w.value for w in at.subheader)
