@@ -1,0 +1,11 @@
+Decision Log — 2026-11-04
+
+Archived the Upload page
+
+Decision: `src/ui/pages/upload.py` ("Upload a Statement") was rarely used in practice and has been moved, unmodified, to `src/ui/pages_archived/upload.py` — a sibling directory that Streamlit's page-directory glob (`pages_folder.glob("*.py")` in its own `_mpa_v1`, since this app uses the classic pages/ convention, not `st.navigation()`) never scans, so it no longer appears in the sidebar at all. `tests/test_upload_page.py` was repointed at the new path rather than deleted or skipped, so the page keeps being exercised by the suite — and therefore keeps working — the whole time it's unused, instead of silently bit-rotting until someone needs it again.
+
+Reason / design choices:
+
+- **Moved via `git mv`, not deleted.** Full file history/blame survives, and restoring it is exactly one command: `git mv src/ui/pages_archived/upload.py src/ui/pages/upload.py` (plus reverting `tests/test_upload_page.py`'s `APP_PATH` back). No feature flag, no commented-out registration, no special-cased filename — the file simply isn't inside the directory Streamlit scans.
+- **Verified nothing else references it before moving.** `upload.py` is a leaf page: nothing else in the codebase imports from it. It shares `src/ui/replace_flow.py`, `src/ui/widgets.py`, and `src/pipelines/ingestAll.py` with the Files and Add-Transaction pages, none of which were touched.
+- **Confirmed no functional gap.** `src/ui/pages/files.py`'s "+ Add statement" card already ingests a statement for any provider/month — including a provider that's never had one before — via the same `ingestAll.ingest()`/supersession path Upload used. The only thing Upload offered that Files doesn't is an explicit "already on file for this month" preview before upload and auto-routing into the Replace flow if something exists; Files' add-card instead just supersedes (per this app's own supersession model, never destructively) and defaults to the month right after whatever's already on file, so landing on an existing month by accident is unlikely, and that file's own card already has its own "➕ Replace" button regardless.
