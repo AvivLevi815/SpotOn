@@ -1,7 +1,7 @@
 from datetime import date, datetime
 
 from src.db import storage
-from src.domain import fx
+from src.domain import fx, phases, sub_phases
 from src.pipelines import ingestAll
 
 
@@ -170,3 +170,146 @@ def test_ingest_succeeds_even_when_rate_fetch_fails(tmp_path, make_cal_workbook,
     active = storage.load_active_transactions(db_dir)
     assert list(active["business_name"]) == ["SINGAPORE STORE"]
     assert fx.load_cache(db_dir) == []
+
+
+# -- auto sub-phase assignment at ingest time (plain upload & replace) ----
+
+def _seed_phase_and_sub_phase(db_dir):
+    phase = phases.Phase(
+        phase_id=6, project_id=1, name="New Zealand", start_date=date(2026, 10, 6), end_date=date(2026, 12, 9),
+    )
+    phases.save_projects(
+        [phases.Project(project_id=1, name="2026 Trip", start_date=date(2026, 10, 6), end_date=date(2026, 12, 9))],
+        db_dir,
+    )
+    phases.save_phases([phase], db_dir)
+
+    sub_phase = sub_phases.SubPhase(
+        sub_phase_id=21, phase_id=6, name="Taranaki", start_date=date(2026, 10, 31), end_date=date(2026, 11, 2),
+    )
+    sub_phases.save_sub_phases([sub_phase], db_dir)
+    return phase, sub_phase
+
+
+def test_ingest_auto_assigns_sub_phase_for_a_new_row_in_range(tmp_path, make_cal_workbook):
+    db_dir = tmp_path / "db"
+    _, sub_phase = _seed_phase_and_sub_phase(db_dir)
+
+    nov_path = make_cal_workbook(
+        [_cal_section("THE BACKYARD CAFE", datetime(2026, 11, 1))],
+        filename="cal/2026/11.xlsx",
+    )
+
+    ingestAll.ingest(files=[nov_path], db_dir=db_dir, raw_dir=tmp_path)
+
+    active = storage.load_active_transactions(db_dir)
+    source_row_number = int(active.iloc[0]["source_row_number"])
+
+    overrides = sub_phases.load_sub_phase_overrides(db_dir)
+    assert overrides == {(0, "2026-11", source_row_number): sub_phase.sub_phase_id}
+
+
+def test_ingest_leaves_row_outside_any_sub_phase_unallocated(tmp_path, make_cal_workbook):
+    db_dir = tmp_path / "db"
+    _seed_phase_and_sub_phase(db_dir)
+
+    # In the New Zealand phase, but outside Taranaki's Oct 31 - Nov 2 range.
+    nov_path = make_cal_workbook(
+        [_cal_section("WELLINGTON STORE", datetime(2026, 11, 10))],
+        filename="cal/2026/11.xlsx",
+    )
+
+    ingestAll.ingest(files=[nov_path], db_dir=db_dir, raw_dir=tmp_path)
+
+    assert sub_phases.load_sub_phase_overrides(db_dir) == {}
+
+
+def test_ingest_leaves_row_with_no_phase_unallocated(tmp_path, make_cal_workbook):
+    db_dir = tmp_path / "db"
+    _seed_phase_and_sub_phase(db_dir)
+
+    # Outside the New Zealand phase's own date range entirely.
+    out_of_phase_path = make_cal_workbook(
+        [_cal_section("JANUARY STORE", datetime(2026, 1, 1))],
+        filename="cal/2026/01.xlsx",
+    )
+
+    ingestAll.ingest(files=[out_of_phase_path], db_dir=db_dir, raw_dir=tmp_path)
+
+    assert sub_phases.load_sub_phase_overrides(db_dir) == {}
+
+
+def test_replace_flow_auto_assigns_sub_phase_for_the_new_file(tmp_path, make_cal_workbook):
+    """
+    Covers the Replace screen: start_replace() in src/ui/replace_flow.py
+    calls this exact ingestAll.ingest() path for the replacement file, so
+    this should behave identically to a plain new upload.
+    """
+
+    db_dir = tmp_path / "db"
+    _, sub_phase = _seed_phase_and_sub_phase(db_dir)
+
+    nov_path = make_cal_workbook(
+        [_cal_section("THE BACKYARD CAFE V1", datetime(2026, 11, 1))],
+        filename="cal/2026/11.xlsx",
+    )
+    ingestAll.ingest(files=[nov_path], db_dir=db_dir, raw_dir=tmp_path)
+
+    # Replace with a same-shaped file at the same path/statement period —
+    # exactly what the Replace screen does.
+    make_cal_workbook(
+        [_cal_section("THE BACKYARD CAFE V2", datetime(2026, 11, 1), amount=15.0)],
+        filename="cal/2026/11.xlsx",
+    )
+    ingestAll.ingest(files=[nov_path], db_dir=db_dir, raw_dir=tmp_path)
+
+    active = storage.load_active_transactions(db_dir)
+    assert list(active["business_name"]) == ["THE BACKYARD CAFE V2"]
+    source_row_number = int(active.iloc[0]["source_row_number"])
+    assert sub_phases.load_sub_phase_overrides(db_dir) == {(0, "2026-11", source_row_number): sub_phase.sub_phase_id}
+
+
+def test_replace_flow_preserves_a_manual_sub_phase_allocation(tmp_path, make_cal_workbook):
+    db_dir = tmp_path / "db"
+    _, sub_phase = _seed_phase_and_sub_phase(db_dir)
+
+    nov_path = make_cal_workbook(
+        [_cal_section("THE BACKYARD CAFE V1", datetime(2026, 11, 1))],
+        filename="cal/2026/11.xlsx",
+    )
+    ingestAll.ingest(files=[nov_path], db_dir=db_dir, raw_dir=tmp_path)
+    source_row_number = int(storage.load_active_transactions(db_dir).iloc[0]["source_row_number"])
+
+    # User manually re-points this row at a different sub-phase than the
+    # one auto-assignment picked.
+    sub_phases.upsert_sub_phase_override(
+        db_dir, provider_id=0, statement_period="2026-11", source_row_number=source_row_number, sub_phase_id=999,
+    )
+
+    make_cal_workbook(
+        [_cal_section("THE BACKYARD CAFE V2", datetime(2026, 11, 1), amount=15.0)],
+        filename="cal/2026/11.xlsx",
+    )
+    ingestAll.ingest(files=[nov_path], db_dir=db_dir, raw_dir=tmp_path)
+
+    assert sub_phases.load_sub_phase_overrides(db_dir) == {(0, "2026-11", source_row_number): 999}
+
+
+def test_ingest_leaves_tied_overlapping_sub_phases_unallocated(tmp_path, make_cal_workbook):
+    db_dir = tmp_path / "db"
+    phase, _ = _seed_phase_and_sub_phase(db_dir)
+
+    overlapping = sub_phases.SubPhase(
+        sub_phase_id=22, phase_id=phase.phase_id,
+        start_date=date(2026, 10, 31), end_date=date(2026, 11, 5), name="Overlap",
+    )
+    existing = sub_phases.load_sub_phases(db_dir)
+    sub_phases.save_sub_phases(existing + [overlapping], db_dir)
+
+    nov_path = make_cal_workbook(
+        [_cal_section("THE BACKYARD CAFE", datetime(2026, 11, 1))],
+        filename="cal/2026/11.xlsx",
+    )
+    ingestAll.ingest(files=[nov_path], db_dir=db_dir, raw_dir=tmp_path)
+
+    assert sub_phases.load_sub_phase_overrides(db_dir) == {}
