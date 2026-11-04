@@ -6,7 +6,7 @@ import pandas as pd
 
 from src.db import storage, validation
 from src.db.schema import IMPORT_COLUMNS, TRANSACTION_COLUMNS
-from src.domain import fx, phases
+from src.domain import fx, phases, sub_phases
 from src.parsers import cal, isracard
 
 # ---------------------------------------------------------------------
@@ -275,6 +275,12 @@ def ingest(
     )
 
     storage.save(transactions_df, imports_df, db_dir)
+
+    # Auto-allocate newly-ingested rows to a matching sub-phase (covers
+    # both a plain upload and the Replace flow, since both call this
+    # function) — see sub_phases.auto_assign_sub_phases for the matching
+    # rule and why this can't just be folded into assign_phase above.
+    sub_phases.auto_assign_sub_phases(db_dir, results, sub_phases.load_sub_phases(db_dir))
 
     # Best-effort: fetch any exchange rates this batch needs that neither
     # fx.EXCHANGE_RATES nor the existing cache already cover, so a report

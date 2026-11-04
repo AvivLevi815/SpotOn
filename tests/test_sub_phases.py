@@ -2,6 +2,7 @@ from datetime import date, datetime
 
 import pandas as pd
 
+from src.db import storage
 from src.domain import phases, sub_phases
 
 
@@ -303,3 +304,124 @@ def test_auto_assign_inclusive_boundaries(tmp_path):
     count = sub_phases.auto_assign_transactions_in_range(tmp_path, sub_phase, effective_df)
 
     assert count == 2
+
+
+# -- match_sub_phase --------------------------------------------------------
+
+def test_match_sub_phase_returns_zero_when_no_phase_assigned():
+    sp = _new_sub_phase(date(2026, 1, 10), date(2026, 1, 20))
+    assert sub_phases.match_sub_phase(0, date(2026, 1, 15), [sp]) == 0
+
+
+def test_match_sub_phase_returns_zero_when_no_sub_phase_covers_the_date():
+    sp = _new_sub_phase(date(2026, 1, 10), date(2026, 1, 20))
+    assert sub_phases.match_sub_phase(1, date(2026, 1, 25), [sp]) == 0
+
+
+def test_match_sub_phase_returns_zero_for_a_different_phase():
+    sp = _new_sub_phase(date(2026, 1, 10), date(2026, 1, 20), phase_id=1)
+    assert sub_phases.match_sub_phase(2, date(2026, 1, 15), [sp]) == 0
+
+
+def test_match_sub_phase_matches_inclusive_boundaries():
+    sp = _new_sub_phase(date(2026, 1, 10), date(2026, 1, 20))
+    assert sub_phases.match_sub_phase(1, date(2026, 1, 10), [sp]) == sp.sub_phase_id
+    assert sub_phases.match_sub_phase(1, date(2026, 1, 20), [sp]) == sp.sub_phase_id
+
+
+def test_match_sub_phase_skips_candidates_missing_either_date():
+    no_start = _new_sub_phase(None, date(2026, 1, 20), sub_phase_id=1)
+    no_end = _new_sub_phase(date(2026, 1, 10), None, sub_phase_id=2)
+    assert sub_phases.match_sub_phase(1, date(2026, 1, 15), [no_start, no_end]) == 0
+
+
+def test_match_sub_phase_picks_earliest_start_date_on_overlap():
+    earlier = _new_sub_phase(date(2026, 1, 1), date(2026, 1, 20), sub_phase_id=1)
+    later = _new_sub_phase(date(2026, 1, 10), date(2026, 1, 25), sub_phase_id=2)
+    assert sub_phases.match_sub_phase(1, date(2026, 1, 15), [earlier, later]) == 1
+    assert sub_phases.match_sub_phase(1, date(2026, 1, 15), [later, earlier]) == 1
+
+
+def test_match_sub_phase_leaves_unassigned_on_tied_earliest_start_date():
+    tied_a = _new_sub_phase(date(2026, 1, 1), date(2026, 1, 20), sub_phase_id=1)
+    tied_b = _new_sub_phase(date(2026, 1, 1), date(2026, 1, 25), sub_phase_id=2)
+    assert sub_phases.match_sub_phase(1, date(2026, 1, 15), [tied_a, tied_b]) == 0
+
+
+# -- auto_assign_sub_phases (ingest-time hook) ------------------------------
+
+def _parsed_result(provider_id, statement_period, rows, error=None):
+    return storage.ParsedFileResult(
+        file=None, provider_id=provider_id, statement_period=statement_period, rows=rows, error=error,
+    )
+
+
+def _row(source_row_number, day, phase_id=1):
+    return {
+        "source_row_number": source_row_number,
+        "phase_id": phase_id,
+        "date": datetime(2026, 1, day),
+    }
+
+
+def test_auto_assign_sub_phases_writes_an_allocation_for_a_matching_row(tmp_path):
+    sub_phase = _new_sub_phase(date(2026, 1, 10), date(2026, 1, 20))
+    results = [_parsed_result(0, "2026-01", [_row(1, 15)])]
+
+    sub_phases.auto_assign_sub_phases(tmp_path, results, [sub_phase])
+
+    assert sub_phases.load_sub_phase_overrides(tmp_path) == {(0, "2026-01", 1): sub_phase.sub_phase_id}
+
+
+def test_auto_assign_sub_phases_leaves_unmatched_row_unallocated(tmp_path):
+    sub_phase = _new_sub_phase(date(2026, 1, 10), date(2026, 1, 20))
+    results = [_parsed_result(0, "2026-01", [_row(1, 25)])]
+
+    sub_phases.auto_assign_sub_phases(tmp_path, results, [sub_phase])
+
+    assert sub_phases.load_sub_phase_overrides(tmp_path) == {}
+
+
+def test_auto_assign_sub_phases_leaves_phaseless_row_unallocated(tmp_path):
+    sub_phase = _new_sub_phase(date(2026, 1, 10), date(2026, 1, 20))
+    results = [_parsed_result(0, "2026-01", [_row(1, 15, phase_id=0)])]
+
+    sub_phases.auto_assign_sub_phases(tmp_path, results, [sub_phase])
+
+    assert sub_phases.load_sub_phase_overrides(tmp_path) == {}
+
+
+def test_auto_assign_sub_phases_skips_failed_results(tmp_path):
+    sub_phase = _new_sub_phase(date(2026, 1, 10), date(2026, 1, 20))
+    results = [_parsed_result(0, "2026-01", None, error="boom")]
+
+    sub_phases.auto_assign_sub_phases(tmp_path, results, [sub_phase])
+
+    assert sub_phases.load_sub_phase_overrides(tmp_path) == {}
+
+
+def test_auto_assign_sub_phases_never_overwrites_an_existing_allocation(tmp_path):
+    # A manual (or prior) allocation for this key must win outright, even
+    # if a different sub-phase would otherwise match by date — mirrors
+    # assign_phase()'s override-wins-outright rule.
+    sub_phases.upsert_sub_phase_override(
+        tmp_path, provider_id=0, statement_period="2026-01", source_row_number=1, sub_phase_id=99,
+    )
+    sub_phase = _new_sub_phase(date(2026, 1, 10), date(2026, 1, 20), sub_phase_id=5)
+    results = [_parsed_result(0, "2026-01", [_row(1, 15)])]
+
+    sub_phases.auto_assign_sub_phases(tmp_path, results, [sub_phase])
+
+    assert sub_phases.load_sub_phase_overrides(tmp_path) == {(0, "2026-01", 1): 99}
+
+
+def test_auto_assign_sub_phases_handles_multiple_rows_in_one_write(tmp_path):
+    sub_phase = _new_sub_phase(date(2026, 1, 10), date(2026, 1, 20))
+    results = [_parsed_result(0, "2026-01", [_row(1, 15), _row(2, 25), _row(3, 12)])]
+
+    sub_phases.auto_assign_sub_phases(tmp_path, results, [sub_phase])
+
+    assert sub_phases.load_sub_phase_overrides(tmp_path) == {
+        (0, "2026-01", 1): sub_phase.sub_phase_id,
+        (0, "2026-01", 3): sub_phase.sub_phase_id,
+    }

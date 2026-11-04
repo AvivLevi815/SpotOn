@@ -216,6 +216,105 @@ def apply_sub_phase_overrides(
     return effective_df
 
 
+def match_sub_phase(phase_id: int, row_date: date, sub_phases_list: list[SubPhase]) -> int:
+    """
+    Resolves the sub-phase a freshly-ingested row should auto-allocate to
+    (0 = none), for auto_assign_sub_phases() below. Returns 0 if the row
+    has no phase at all (phase_id == 0), if no sub-phase of that phase
+    covers row_date, or if more than one does and they tie on start_date
+    — an ambiguous overlap left for the user to resolve by hand via the
+    Sub-Phases page rather than guessed at. Among non-tied overlapping
+    matches, the one with the earliest start_date wins. A sub-phase with
+    either date unset is never a candidate, the same restriction
+    auto_assign_transactions_in_range applies.
+    """
+
+    if phase_id == 0:
+        return 0
+
+    candidates = sorted(
+        (
+            sp for sp in sub_phases_list
+            if sp.phase_id == phase_id
+            and sp.start_date is not None and sp.end_date is not None
+            and sp.start_date <= row_date <= sp.end_date
+        ),
+        key=lambda sp: sp.start_date,
+    )
+    if not candidates:
+        return 0
+    if len(candidates) > 1 and candidates[0].start_date == candidates[1].start_date:
+        return 0
+
+    return candidates[0].sub_phase_id
+
+
+def auto_assign_sub_phases(
+    db_dir: Path,
+    results: list[storage.ParsedFileResult],
+    sub_phases_list: list[SubPhase],
+) -> None:
+    """
+    Called once per ingestAll.ingest() call (covers both a plain upload
+    and the Replace flow, since both route through ingest()), right after
+    phase assignment, so a newly uploaded or replaced statement's own
+    rows land in the right sub-phase immediately — unlike
+    auto_assign_transactions_in_range(), which only sweeps transactions
+    that already existed at the moment a sub-phase was created and never
+    revisits rows ingested afterward. A row whose (provider_id,
+    statement_period, source_row_number) already has a sub-phase
+    allocation — e.g. a manual choice carried over from before this
+    statement was replaced — is left untouched; only rows with no
+    existing allocation get one auto-written, via match_sub_phase().
+    Writes every resulting allocation in one pass instead of one
+    upsert_sub_phase_override() call per row.
+    """
+
+    existing_overrides = load_sub_phase_overrides(db_dir)
+
+    assignments = []
+    for result in results:
+        if result.error or not result.rows:
+            continue
+
+        for row in result.rows:
+            key = (result.provider_id, result.statement_period, row["source_row_number"])
+            if key in existing_overrides:
+                continue
+
+            row_date = row["date"]
+            if isinstance(row_date, datetime):
+                row_date = row_date.date()
+
+            sub_phase_id = match_sub_phase(row["phase_id"], row_date, sub_phases_list)
+            if sub_phase_id:
+                assignments.append((*key, sub_phase_id))
+
+    if not assignments:
+        return
+
+    df = _load_override_df(db_dir)
+    now = datetime.now().isoformat()
+    new_rows_df = pd.DataFrame(
+        [
+            {
+                "provider_id": provider_id,
+                "statement_period": statement_period,
+                "source_row_number": source_row_number,
+                "sub_phase_id": sub_phase_id,
+                "created_at": now,
+                "note": None,
+            }
+            for provider_id, statement_period, source_row_number, sub_phase_id in assignments
+        ],
+        columns=SUB_PHASE_OVERRIDE_COLUMNS,
+    )
+    df = pd.concat([df, new_rows_df], ignore_index=True)
+
+    db_dir.mkdir(parents=True, exist_ok=True)
+    storage.atomic_write_csv(df, db_dir / "sub_phase_overrides.csv")
+
+
 def auto_assign_transactions_in_range(
     db_dir: Path,
     sub_phase: SubPhase,
