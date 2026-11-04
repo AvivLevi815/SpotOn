@@ -9,7 +9,11 @@ from src.db import storage
 from src.db.schema import IMPORT_COLUMNS, TRANSACTION_COLUMNS
 from src.domain import amount_overrides
 
-APP_PATH = Path(__file__).resolve().parents[1] / "src" / "ui" / "pages" / "upload.py"
+# Archived (not a live nav page — see docs/decisions/2026-11-04): moved out
+# of src/ui/pages/ so Streamlit's page-directory glob no longer picks it up,
+# but still exercised here so it doesn't bit-rot while unused. Restoring it
+# is a single `git mv` back into src/ui/pages/.
+APP_PATH = Path(__file__).resolve().parents[1] / "src" / "ui" / "pages_archived" / "upload.py"
 
 
 def _cal_section(business_name: str, txn_date: datetime, amount: float = 10.0) -> dict:
