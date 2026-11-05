@@ -400,19 +400,57 @@ def test_auto_assign_sub_phases_skips_failed_results(tmp_path):
     assert sub_phases.load_sub_phase_overrides(tmp_path) == {}
 
 
-def test_auto_assign_sub_phases_never_overwrites_an_existing_allocation(tmp_path):
+def test_auto_assign_sub_phases_never_overwrites_a_still_valid_existing_allocation(tmp_path):
     # A manual (or prior) allocation for this key must win outright, even
     # if a different sub-phase would otherwise match by date — mirrors
-    # assign_phase()'s override-wins-outright rule.
+    # assign_phase()'s override-wins-outright rule. "Still valid" means
+    # the allocated sub-phase belongs to the row's current phase, exactly
+    # the check apply_sub_phase_overrides() makes at display time.
+    manual_pick = _new_sub_phase(None, None, phase_id=1, sub_phase_id=99)
     sub_phases.upsert_sub_phase_override(
         tmp_path, provider_id=0, statement_period="2026-01", source_row_number=1, sub_phase_id=99,
     )
-    sub_phase = _new_sub_phase(date(2026, 1, 10), date(2026, 1, 20), sub_phase_id=5)
+    date_matched = _new_sub_phase(date(2026, 1, 10), date(2026, 1, 20), sub_phase_id=5)
     results = [_parsed_result(0, "2026-01", [_row(1, 15)])]
 
-    sub_phases.auto_assign_sub_phases(tmp_path, results, [sub_phase])
+    sub_phases.auto_assign_sub_phases(tmp_path, results, [manual_pick, date_matched])
 
     assert sub_phases.load_sub_phase_overrides(tmp_path) == {(0, "2026-01", 1): 99}
+
+
+def test_auto_assign_sub_phases_overwrites_a_stale_allocation_from_a_different_phase(tmp_path):
+    # The existing allocation points at a sub-phase that no longer
+    # belongs to this row's current phase (e.g. this exact
+    # (provider_id, statement_period, source_row_number) key previously
+    # held unrelated content under a different phase before the
+    # statement_period was reused, or the sub-phase's own parent phase
+    # changed). apply_sub_phase_overrides() already treats it as "no
+    # sub-phase" on screen, so it must not block a fresh, correct match.
+    stale = _new_sub_phase(date(2026, 1, 1), date(2026, 1, 31), phase_id=2, sub_phase_id=99)
+    sub_phases.upsert_sub_phase_override(
+        tmp_path, provider_id=0, statement_period="2026-01", source_row_number=1, sub_phase_id=99,
+    )
+    correct = _new_sub_phase(date(2026, 1, 10), date(2026, 1, 20), phase_id=1, sub_phase_id=5)
+    results = [_parsed_result(0, "2026-01", [_row(1, 15, phase_id=1)])]
+
+    sub_phases.auto_assign_sub_phases(tmp_path, results, [stale, correct])
+
+    assert sub_phases.load_sub_phase_overrides(tmp_path) == {(0, "2026-01", 1): 5}
+
+
+def test_auto_assign_sub_phases_overwrites_an_allocation_pointing_at_a_deleted_sub_phase(tmp_path):
+    # sub_phase_id=99 was deleted (no longer in sub_phases_list at all) —
+    # dangling, same category as a phase mismatch: already invisible on
+    # screen, must not block a fresh match.
+    sub_phases.upsert_sub_phase_override(
+        tmp_path, provider_id=0, statement_period="2026-01", source_row_number=1, sub_phase_id=99,
+    )
+    correct = _new_sub_phase(date(2026, 1, 10), date(2026, 1, 20), phase_id=1, sub_phase_id=5)
+    results = [_parsed_result(0, "2026-01", [_row(1, 15, phase_id=1)])]
+
+    sub_phases.auto_assign_sub_phases(tmp_path, results, [correct])
+
+    assert sub_phases.load_sub_phase_overrides(tmp_path) == {(0, "2026-01", 1): 5}
 
 
 def test_auto_assign_sub_phases_handles_multiple_rows_in_one_write(tmp_path):

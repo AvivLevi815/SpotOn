@@ -263,14 +263,19 @@ def auto_assign_sub_phases(
     that already existed at the moment a sub-phase was created and never
     revisits rows ingested afterward. A row whose (provider_id,
     statement_period, source_row_number) already has a sub-phase
-    allocation — e.g. a manual choice carried over from before this
-    statement was replaced — is left untouched; only rows with no
-    existing allocation get one auto-written, via match_sub_phase().
-    Writes every resulting allocation in one pass instead of one
-    upsert_sub_phase_override() call per row.
+    allocation is left untouched only when that allocation is still
+    referentially valid for the row's current phase_id — the same check
+    apply_sub_phase_overrides() makes at display time. A stale allocation
+    (e.g. a leftover override from when this exact statement_period held
+    unrelated content under a different phase) is already invisible to
+    the user — it resolves to "no sub-phase" on screen — so it must not
+    permanently block this row from ever being auto-assigned; it's
+    overwritten instead. Writes every resulting allocation in one pass
+    instead of one upsert_sub_phase_override() call per row.
     """
 
     existing_overrides = load_sub_phase_overrides(db_dir)
+    phase_id_by_sub_phase_id = {sp.sub_phase_id: sp.phase_id for sp in sub_phases_list}
 
     assignments = []
     for result in results:
@@ -279,7 +284,8 @@ def auto_assign_sub_phases(
 
         for row in result.rows:
             key = (result.provider_id, result.statement_period, row["source_row_number"])
-            if key in existing_overrides:
+            existing_sub_phase_id = existing_overrides.get(key)
+            if existing_sub_phase_id is not None and phase_id_by_sub_phase_id.get(existing_sub_phase_id) == row["phase_id"]:
                 continue
 
             row_date = row["date"]
@@ -294,6 +300,13 @@ def auto_assign_sub_phases(
         return
 
     df = _load_override_df(db_dir)
+    if not df.empty:
+        keys_to_replace = {(provider_id, statement_period, source_row_number) for provider_id, statement_period, source_row_number, _ in assignments}
+        is_replaced_key = df.apply(
+            lambda r: (r["provider_id"], r["statement_period"], r["source_row_number"]) in keys_to_replace, axis=1,
+        )
+        df = df[~is_replaced_key]
+
     now = datetime.now().isoformat()
     new_rows_df = pd.DataFrame(
         [
