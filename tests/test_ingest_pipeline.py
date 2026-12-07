@@ -271,7 +271,19 @@ def test_replace_flow_auto_assigns_sub_phase_for_the_new_file(tmp_path, make_cal
 
 def test_replace_flow_preserves_a_manual_sub_phase_allocation(tmp_path, make_cal_workbook):
     db_dir = tmp_path / "db"
-    _, sub_phase = _seed_phase_and_sub_phase(db_dir)
+    phase, _ = _seed_phase_and_sub_phase(db_dir)
+
+    # A second, real sub-phase under the same parent phase, standing in
+    # for a deliberate manual pick that differs from what date-range
+    # matching would otherwise choose. It must still belong to phase's
+    # phase_id — an override pointing at a sub-phase of a *different*
+    # phase, or at a deleted one, is stale and is expected to be
+    # overwritten (see test_sub_phases.py's
+    # test_auto_assign_sub_phases_overwrites_a_stale_allocation_from_a_different_phase).
+    manual_pick = sub_phases.SubPhase(
+        sub_phase_id=999, phase_id=phase.phase_id, name="Manual pick", start_date=None, end_date=None,
+    )
+    sub_phases.save_sub_phases(sub_phases.load_sub_phases(db_dir) + [manual_pick], db_dir)
 
     nov_path = make_cal_workbook(
         [_cal_section("THE BACKYARD CAFE V1", datetime(2026, 11, 1))],
@@ -293,6 +305,53 @@ def test_replace_flow_preserves_a_manual_sub_phase_allocation(tmp_path, make_cal
     ingestAll.ingest(files=[nov_path], db_dir=db_dir, raw_dir=tmp_path)
 
     assert sub_phases.load_sub_phase_overrides(db_dir) == {(0, "2026-11", source_row_number): 999}
+
+
+def test_ingest_overwrites_a_stale_sub_phase_override_left_from_a_reused_statement_period(
+    tmp_path, make_cal_workbook,
+):
+    """
+    Regression test for a real-world case: this exact (provider_id,
+    statement_period, source_row_number) key already had a sub-phase
+    override from a much earlier ingest of this same statement_period,
+    back when it held unrelated content under a different phase (e.g.
+    the itinerary was later restructured). That override already
+    displays as "no sub-phase" on screen (apply_sub_phase_overrides'
+    referential-integrity check), but used to permanently block
+    auto-assignment from ever filling in the correct sub-phase for this
+    row again. It must now get overwritten with the correct match.
+    """
+
+    db_dir = tmp_path / "db"
+    phase, sub_phase = _seed_phase_and_sub_phase(db_dir)
+
+    nov_path = make_cal_workbook(
+        [_cal_section("THE BACKYARD CAFE V1", datetime(2026, 11, 1))],
+        filename="cal/2026/11.xlsx",
+    )
+    ingestAll.ingest(files=[nov_path], db_dir=db_dir, raw_dir=tmp_path)
+    source_row_number = int(storage.load_active_transactions(db_dir).iloc[0]["source_row_number"])
+
+    # Simulate the real-world scenario: this exact key already carries a
+    # stale override from a much earlier ingest, under an unrelated
+    # phase that no longer has anything to do with this row.
+    unrelated_phase_sub_phase = sub_phases.SubPhase(
+        sub_phase_id=50, phase_id=999, name="Unrelated old phase", start_date=None, end_date=None,
+    )
+    sub_phases.save_sub_phases(sub_phases.load_sub_phases(db_dir) + [unrelated_phase_sub_phase], db_dir)
+    sub_phases.upsert_sub_phase_override(
+        db_dir, provider_id=0, statement_period="2026-11", source_row_number=source_row_number, sub_phase_id=50,
+    )
+
+    # Re-ingest (as a Replace would) — the stale override must not block
+    # the correct sub-phase from being assigned this time.
+    make_cal_workbook(
+        [_cal_section("THE BACKYARD CAFE V2", datetime(2026, 11, 1), amount=15.0)],
+        filename="cal/2026/11.xlsx",
+    )
+    ingestAll.ingest(files=[nov_path], db_dir=db_dir, raw_dir=tmp_path)
+
+    assert sub_phases.load_sub_phase_overrides(db_dir)[(0, "2026-11", source_row_number)] == sub_phase.sub_phase_id
 
 
 def test_ingest_leaves_tied_overlapping_sub_phases_unallocated(tmp_path, make_cal_workbook):
