@@ -1,0 +1,12 @@
+Decision Log — 2026-12-07
+
+Archived the Add a Transaction page
+
+Decision: `src/ui/pages/add_transaction.py` ("Add a Transaction") was rarely used in practice and has been moved, unmodified, to `src/ui/pages_archived/add_transaction.py` — the same sibling directory used for the Upload page (see `docs/decisions/2026-11-04`), which Streamlit's page-directory glob never scans, so it no longer appears in the sidebar at all. `tests/test_add_transaction_page.py` was repointed at the new path rather than deleted or skipped, so the page keeps being exercised by the suite — and therefore keeps working — the whole time it's unused, instead of silently bit-rotting until someone needs it again.
+
+Reason / design choices:
+
+- **Moved via `git mv`, not deleted.** Same rationale as the Upload page archival: full file history/blame survives, and restoring it is exactly one command: `git mv src/ui/pages_archived/add_transaction.py src/ui/pages/add_transaction.py` (plus reverting `tests/test_add_transaction_page.py`'s `APP_PATH` back).
+- **Verified nothing else references it before moving.** `add_transaction.py` is a leaf page: nothing else in the codebase imports from it. It shares `src/domain/phases.py` and `src/pipelines/ingestAll.py` (via `add_manual_transaction()`) with other pages, none of which were touched.
+- **`parents[N]` path-resolution index needed no change.** `pages_archived/` sits at the same depth as `pages/`, so the file's existing `sys.path.insert(0, str(Path(__file__).resolve().parents[3]))` (see `docs/decisions/2026-08-21` and the top-level Commands note on this pattern) still resolves to the repo root unmodified.
+- **No functional gap identified** — this page was simply unused; its `MANUAL_PROVIDER_ID` synthetic-provider design (`docs/decisions/2026-08-21`) is untouched and the page still works exactly as before if restored.

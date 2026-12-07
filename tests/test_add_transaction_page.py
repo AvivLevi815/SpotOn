@@ -7,7 +7,11 @@ from streamlit.testing.v1 import AppTest
 from src.db import storage
 from src.domain import phases
 
-APP_PATH = Path(__file__).resolve().parents[1] / "src" / "ui" / "pages" / "add_transaction.py"
+# Archived (not a live nav page — see docs/decisions/2026-12-07): moved out
+# of src/ui/pages/ so Streamlit's page-directory glob no longer picks it up,
+# but still exercised here so it doesn't bit-rot while unused. Restoring it
+# is a single `git mv` back into src/ui/pages/.
+APP_PATH = Path(__file__).resolve().parents[1] / "src" / "ui" / "pages_archived" / "add_transaction.py"
 
 
 @pytest.fixture
