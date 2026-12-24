@@ -21,17 +21,25 @@ from src.pipelines import ingestAll
 # tmp_path instead of the real local db/.
 DB_DIR = Path(os.environ.get("SPOTON_DB_DIR", str(ingestAll.DB_DIR)))
 
-DANGER_RED = "#D64545"
-MONEY_GREEN = "#2ecc71"
+DANGER_RED = "#A8433B"
+MONEY_GREEN = "#47743E"
+
+# Brief background flash on a just-saved node card: a pale sage, soft
+# enough to sit behind the card's dark text.
+SAVED_FLASH = "#CFE0C3"
 
 # One color per Live Graph trajectory tier — a colorblind-safe
 # categorical triple, reused across both graph views.
-TIER_COLORS = {"basic": "#4C78A8", "comfort": "#F58518", "luxury": "#54A24B"}
+TIER_COLORS = {"basic": "#4A7EBB", "comfort": "#BD7E22", "luxury": "#B5506C"}
 
-# The Actual line: deliberately outside the tier palette (white, dashed)
+# The Actual line: deliberately outside the tier palette (dark brown, dashed)
 # so it reads as ground truth rather than a fourth guess alongside the
 # three projected tiers.
-ACTUAL_COLOR = "#FFFFFF"
+ACTUAL_COLOR = "#4A3B32"
+
+# The already-booked part of the "Known vs. predicted" view: neutral brown,
+# so it stays distinct from whichever tier color is stacked on top of it.
+KNOWN_COLOR = "#5C463A"
 
 # Column-width ratios for the single fence-post row: +[node]+[node]+... —
 # a "+" is always this much narrower than a node, so it reads as a thin
@@ -69,7 +77,7 @@ div[class*="st-key-node_card_"][class*="_justsaved"] {{
     animation: future-node-saved-flash 1.2s ease;
 }}
 @keyframes future-node-saved-flash {{
-    0% {{ background-color: #2ecc71; }}
+    0% {{ background-color: {SAVED_FLASH}; }}
     100% {{ background-color: var(--secondary-background-color); }}
 }}
 div[class*="st-key-node_delete_"] button,
@@ -443,7 +451,7 @@ def _render_live_graph_section(
     fig = go.Figure()
     fig.add_trace(go.Scatter(
         x=dates, y=cumulative_known, mode="lines+markers", name="Known (booked)", stackgroup="one",
-        line=dict(color=MONEY_GREEN), text=hover_known, hovertemplate="%{text}<extra>Known</extra>",
+        line=dict(color=KNOWN_COLOR), text=hover_known, hovertemplate="%{text}<extra>Known</extra>",
     ))
     fig.add_trace(go.Scatter(
         x=dates, y=cumulative_predicted, mode="lines+markers", name="Predicted (estimated)", stackgroup="one",

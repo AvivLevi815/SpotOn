@@ -1,0 +1,18 @@
+# SpotOn's look: cream, light brown and a little blush pink. base = "light"
+# is set explicitly so the app stops following the device's dark mode.
+[theme]
+base = "light"
+primaryColor = "#96684C"
+backgroundColor = "#FBF6EE"
+secondaryBackgroundColor = "#F3E8DB"
+textColor = "#4A3B32"
+linkColor = "#A64B66"
+borderColor = "#E6D5C5"
+showWidgetBorder = true
+baseRadius = "large"
+buttonRadius = "full"
+
+[theme.sidebar]
+backgroundColor = "#F8E8E4"
+secondaryBackgroundColor = "#F1D9D5"
+borderColor = "#EBCFCA"
