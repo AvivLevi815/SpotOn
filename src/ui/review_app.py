@@ -21,8 +21,8 @@ DB_DIR = Path(os.environ.get("SPOTON_DB_DIR", str(ingestAll.DB_DIR)))
 
 # Fixed palette cycled across whatever phases exist, so the UI generalizes
 # to any number of phases rather than being hardcoded to "Thailand".
-PALETTE = ["#F94144", "#F3722C", "#F9C74F", "#90BE6D", "#43AA8B", "#577590", "#277DA1"]
-NO_PHASE_COLOR = "#B0B0B0"
+PALETTE = ["#C45C7A", "#4A7EBB", "#BD7E22", "#7E64B8", "#6F9130", "#9C4F8F", "#1F8F86"]
+NO_PHASE_COLOR = "#B5A89C"
 
 # Every currency code the app can already recognize, for the manual
 # amount-correction dialog's currency picker.

@@ -1142,7 +1142,7 @@ def test_card_total_cost_is_shown_in_green_near_the_delete_button(seeded_db):
     at.run()
 
     assert not at.exception
-    assert any("#2ecc71" in w.value and "0 NIS" in w.value for w in at.markdown)
+    assert any("#47743E" in w.value and "0 NIS" in w.value for w in at.markdown)
 
 
 def test_long_node_label_is_truncated_with_full_label_as_tooltip(seeded_db):
