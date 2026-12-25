@@ -1,0 +1,17 @@
+Decision Log — 2026-12-25
+
+Running SpotOn on the phone: `spoton` and `spoton try`
+
+Decision: SpotOn runs on the phone itself (Termux, with Ubuntu inside it via proot-distro), reachable only from that phone. `spoton` updates from GitHub and starts it; `spoton try [number]` starts an open pull request before it is merged. The code is in `phone/`.
+
+Reason / design choices:
+
+- **Always bound to 127.0.0.1.** Streamlit's default also accepts connections from the same Wi-Fi, and SpotOn has no login.
+- **A trial never touches the real data.** It runs from a separate git worktree (`~/.spoton/try/code`) with all three data directories pointed at a copy made fresh each time. If the copy fails, the trial doesn't start; it never falls back to the real files.
+- **Only pull requests from this repository can be tried.** The repo is public, so a stranger can open one from a fork, and trying it would run their code on the phone. `phone/pick_pull_request.py` ignores them, even when asked for by number.
+- **A failed update doesn't block starting.** No internet, or local changes, means starting the version already there, with a message saying so.
+- **Trials with different libraries get their own venv**, so they can't break the installed one.
+- **The time zone comes from Android on each start**, because the phone travels.
+- **No new apps or dependencies**, on purpose.
+
+Real data is not on the phone yet; getting it there (via Google Drive) is separate work.

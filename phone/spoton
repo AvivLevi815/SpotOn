@@ -1,0 +1,29 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# The `spoton` command in Termux: starts SpotOn inside Ubuntu and opens it in
+# the browser. Installed by phone/install.sh; the real work is in phone/run.sh.
+case "${1:-}" in
+    "") port=8501 ;;
+    try) port=8502 ;;
+    *) echo "Use: spoton, spoton try, or spoton try 25"; exit 1 ;;
+esac
+case "${2:-}" in
+    *[!0-9]*) echo "Use a pull request number, like: spoton try 25"; exit 1 ;;
+esac
+
+# Android's current time zone, so "today" is right wherever the phone is.
+zone="$(/system/bin/getprop persist.sys.timezone 2>/dev/null)"
+
+# Opens the browser once the app answers. Gives up after 15 minutes.
+(
+    for _ in $(seq 450); do
+        if curl -fs -o /dev/null --max-time 2 "http://127.0.0.1:$port/_stcore/health"; then
+            termux-open-url "http://localhost:$port"
+            exit
+        fi
+        sleep 2
+    done
+) &
+opener=$!
+trap 'kill "$opener" 2>/dev/null' EXIT
+
+proot-distro login ubuntu -- env TZ="${zone:-UTC}" bash /root/SpotOn/phone/run.sh "$@"
