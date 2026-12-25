@@ -98,8 +98,9 @@ def _render_summary(effective_df, phases_list, db_dir):
 
     st.markdown("**By phase**")
     sorted_phases = sorted(summary["phases"], key=lambda p: p["start_date"], reverse=True)
+    cards = st.container(key="phase_cards")
     for phase_stat in sorted_phases:
-        cols = st.columns([0.3, 3, 3, 2])
+        cols = cards.container(key=f"phasecard_{phase_stat['phase_id']}").columns([0.3, 3, 3, 2])
         color = _phase_color(phase_stat["phase_id"], phases_list)
         cols[0].markdown(f'<span style="color:{color};">●</span>', unsafe_allow_html=True)
         cols[1].write(phase_stat["name"])
@@ -151,6 +152,66 @@ MONTH_PICKER_CSS = """
 div[class*="st-key-monthbtn_"] button { font-size: 1rem; }
 div[class*="st-key-monthbtn_sel_"] button { font-size: 1.5rem; font-weight: 700; }
 div[class*="st-key-monthbtn_"][class*="_empty_"] button { opacity: 0.35; filter: grayscale(70%); }
+</style>
+"""
+
+# Phone layout. Below 640px Streamlit stacks every column full-width, which
+# turned one phase into four lines and one transaction into seven. These
+# rules rearrange the same columns into compact cards instead, using the
+# same st-key-<key> container hooks as MONTH_PICKER_CSS. Everything is
+# inside the media query, so the laptop layout is untouched.
+PHONE_CSS = """
+<style>
+@media (max-width: 640px) {
+  [data-testid="stMainBlockContainer"] { padding-top: 3.5rem; }
+  [data-testid="stMainBlockContainer"] h1 { font-size: 1.6rem; padding: 0.5rem 0; }
+
+  .st-key-phase_cards, .st-key-txn_cards { gap: 0.5rem; }
+  div[class*="st-key-phasecard_"], div[class*="st-key-txncard_"] {
+    border: 1px solid #E6D5C5; border-radius: 0.75rem; padding: 0.6rem 0.75rem;
+  }
+  div[class*="st-key-phasecard_"] [data-testid="stHorizontalBlock"],
+  div[class*="st-key-txncard_"] [data-testid="stHorizontalBlock"] {
+    display: grid; gap: 0.1rem 0.5rem; align-items: center;
+  }
+  div[class*="st-key-phasecard_"] [data-testid="stColumn"],
+  div[class*="st-key-txncard_"] [data-testid="stColumn"],
+  .st-key-month_row [data-testid="stColumn"],
+  .st-key-year_row [data-testid="stColumn"] { width: auto; min-width: 0; }
+  div[class*="st-key-phasecard_"] p, div[class*="st-key-txncard_"] p { margin: 0; overflow-wrap: anywhere; }
+  div[class*="st-key-phasecard_"] [data-testid="stMarkdownContainer"],
+  div[class*="st-key-txncard_"] [data-testid="stMarkdownContainer"] { margin-bottom: 0; }
+
+  div[class*="st-key-phasecard_"] [data-testid="stHorizontalBlock"] {
+    grid-template: "dot name total" "dot dates dates" / 0.8rem minmax(0, 1fr) fit-content(55%);
+  }
+  div[class*="st-key-phasecard_"] [data-testid="stColumn"]:nth-child(1) { grid-area: dot; align-self: start; }
+  div[class*="st-key-phasecard_"] [data-testid="stColumn"]:nth-child(2) { grid-area: name; }
+  div[class*="st-key-phasecard_"] [data-testid="stColumn"]:nth-child(2) p,
+  div[class*="st-key-txncard_"] [data-testid="stColumn"]:nth-child(2) p { font-weight: 600; }
+  div[class*="st-key-phasecard_"] [data-testid="stColumn"]:nth-child(3) { grid-area: dates; opacity: 0.75; }
+  div[class*="st-key-phasecard_"] [data-testid="stColumn"]:nth-child(3) p { font-size: 0.85rem; }
+  div[class*="st-key-phasecard_"] [data-testid="stColumn"]:nth-child(4) { grid-area: total; }
+  div[class*="st-key-phasecard_"] [data-testid="stColumn"]:nth-child(4) p,
+  div[class*="st-key-txncard_"] [data-testid="stColumn"]:nth-child(3) p { text-align: right; width: 100%; }
+
+  .st-key-year_row [data-testid="stHorizontalBlock"] { display: grid; grid-template-columns: 3rem 1fr 3rem; align-items: center; }
+  .st-key-month_row [data-testid="stHorizontalBlock"] { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.5rem; }
+  .st-key-month_row div[class*="st-key-monthbtn_"] button { font-size: 1rem; padding: 0.25rem; }
+
+  .st-key-txn_header { display: none; }
+  div[class*="st-key-txncard_"] [data-testid="stHorizontalBlock"] {
+    grid-template: "biz biz amount edit" "date date date edit" "dot phase sub sub" / 0.8rem minmax(0, 1fr) minmax(0, 0.8fr) 2.75rem;
+  }
+  div[class*="st-key-txncard_"] [data-testid="stColumn"]:nth-child(1) { grid-area: date; opacity: 0.75; }
+  div[class*="st-key-txncard_"] [data-testid="stColumn"]:nth-child(1) p { font-size: 0.85rem; }
+  div[class*="st-key-txncard_"] [data-testid="stColumn"]:nth-child(2) { grid-area: biz; }
+  div[class*="st-key-txncard_"] [data-testid="stColumn"]:nth-child(3) { grid-area: amount; }
+  div[class*="st-key-txncard_"] [data-testid="stColumn"]:nth-child(4) { grid-area: edit; }
+  div[class*="st-key-txncard_"] [data-testid="stColumn"]:nth-child(5) { grid-area: dot; }
+  div[class*="st-key-txncard_"] [data-testid="stColumn"]:nth-child(6) { grid-area: phase; padding-top: 0.3rem; }
+  div[class*="st-key-txncard_"] [data-testid="stColumn"]:nth-child(7) { grid-area: sub; padding-top: 0.3rem; }
+}
 </style>
 """
 
@@ -230,7 +291,7 @@ def _render_month_picker(effective_df, phase_filter: int | None) -> str | None:
 
     st.markdown(MONTH_PICKER_CSS, unsafe_allow_html=True)
 
-    col_prev, col_year, col_next = st.columns([1, 4, 1])
+    col_prev, col_year, col_next = st.container(key="year_row").columns([1, 4, 1])
     with col_prev:
         at_start = year == years[0]
         prev_year = None if at_start else years[years.index(year) - 1]
@@ -249,7 +310,7 @@ def _render_month_picker(effective_df, phase_filter: int | None) -> str | None:
             st.session_state.review_year = next_year
             st.rerun()
 
-    month_cols = st.columns(len(months_this_year))
+    month_cols = st.container(key="month_row").columns(len(months_this_year))
     for col, m in zip(month_cols, months_this_year):
         is_selected = m == month
         has_phase_data = f"{year}-{m:02d}" in periods_with_phase_data
@@ -329,7 +390,7 @@ def _render_transaction_rows(effective_df, phases_list, sub_phases_list):
     phase_options.update({p.phase_id: p.name for p in phases_list})
     option_ids = list(phase_options.keys())
 
-    header = st.columns([1.3, 3, 1.8, 0.5, 0.5, 2.4, 2.0])
+    header = st.container(key="txn_header").columns([1.3, 3, 1.8, 0.5, 0.5, 2.4, 2.0])
     header[0].markdown("**Date**")
     header[1].markdown("**Business**")
     header[2].markdown("**Charged**")
@@ -338,8 +399,9 @@ def _render_transaction_rows(effective_df, phases_list, sub_phases_list):
     header[5].markdown("**Phase**")
     header[6].markdown("**Sub-phase**")
 
+    cards = st.container(key="txn_cards")
     for _, row in effective_df.iterrows():
-        cols = st.columns([1.3, 3, 1.8, 0.5, 0.5, 2.4, 2.0])
+        cols = cards.container(key=f"txncard_{row['transaction_id']}").columns([1.3, 3, 1.8, 0.5, 0.5, 2.4, 2.0])
         cols[0].write(row["date"].date().isoformat())
         cols[1].write(row["business_name"])
 
@@ -394,7 +456,7 @@ def _render_transaction_rows(effective_df, phases_list, sub_phases_list):
         if current_phase_id == 0:
             cols[6].write("—")
         else:
-            sub_phase_options = {0: "—"}
+            sub_phase_options = {0: "No sub-phase"}
             sub_phase_options.update({
                 sp.sub_phase_id: sp.name for sp in sub_phases_list if sp.phase_id == current_phase_id
             })
@@ -506,6 +568,7 @@ def _render_add_project_form():
 
 def main():
     st.set_page_config(page_title="Phase Review", layout="wide")
+    st.html(PHONE_CSS)  # style-only st.html takes no space on the page
     st.title("Transaction Phase Review")
 
     # Popped (not just read) so the dialog only opens once, right after
