@@ -15,6 +15,10 @@ python -m src.scripts.inspectRawData            # dump raw provider Excel struct
 python -m src.reports.phase_report <phase_id>   # print a phase's spend report (any phase, not just Thailand)
 streamlit run src/ui/review_app.py              # the app: Home = per-phase totals/per-transaction review, Files page = ingest/replace/remove statements, Edit Phases page = rename/redate a phase
 
+# On the phone (Termux), after phone/install.sh has been run once:
+spoton                                          # update from main and start, on the phone only
+spoton try [number]                             # run an open pull request on a copy of the data
+
 pytest                                          # run full test suite
 pytest tests/test_fx.py                         # single test file
 pytest tests/test_fx.py::test_name -v           # single test
@@ -58,5 +62,6 @@ There is no CLI/bulk ingestion path — `ingestAll.ingest(files=[...])` always t
 - `docs/decisions/2026-08-21` — manual transaction entry: a synthetic third provider (`MANUAL_PROVIDER_ID`) with a constant `statement_period` and `source_row_number=transaction_id`, so hand-recorded transactions get real override/removal support without colliding with each other or with real statement periods.
 - `docs/decisions/2026-11-04` — archived the rarely-used Upload page: moved to `src/ui/pages_archived/` (outside Streamlit's page-directory glob) rather than deleted, kept under test, and confirmed the Files page's "+ Add statement" card already covers new-statement ingestion.
 - `docs/decisions/2026-12-07` — archived the rarely-used Add a Transaction page the same way: moved to `src/ui/pages_archived/`, kept under test, nothing else in the codebase imports from it.
+- `docs/decisions/2026-12-25` — running on the phone: `spoton`/`spoton try`, why trials use a separate checkout and a copy of the data, and why only this repo's own pull requests can be tried.
 
 `docs/future_tasks.md` is a running backlog of known rough edges deferred rather than fixed on the spot — check it for context before assuming an awkward-looking area is simply unfinished work no one has flagged.
