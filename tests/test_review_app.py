@@ -559,6 +559,15 @@ def test_sub_phase_selectbox_hidden_for_unassigned_and_shown_once_phase_assigned
     assert [sb.key for sb in at.selectbox if sb.key.startswith("subphase_")] == ["subphase_1"]
 
 
+def test_unset_sub_phase_is_labelled(seeded_db, monkeypatch):
+    monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
+    at = AppTest.from_file(str(APP_PATH)).run()
+    next(b for b in at.button if b.label == "Feb").click()
+    at.run()
+
+    assert at.selectbox(key="subphase_1").options[0] == "No sub-phase"
+
+
 def test_selecting_a_sub_phase_writes_an_override_reflected_after_rerun(seeded_db, monkeypatch):
     monkeypatch.setenv("SPOTON_DB_DIR", str(seeded_db))
     sub_phases.save_sub_phases([
